@@ -3,6 +3,22 @@
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
 ## Last session: 2026-11-28
 
+### Issue #9 — production authentication email delivery (configured and verified 2026-11-28)
+- **Thalory** is the selected product name, and Roberto registered
+  `thalory.app` through Cloudflare. The app, repository, and existing product
+  copy have not been renamed yet.
+- Resend verified the dedicated authentication sending domain
+  `auth.thalory.app`. The Supabase Resend partner integration configured custom
+  SMTP with sender `Thalory <no-reply@auth.thalory.app>`; no SMTP credentials or
+  other secrets were added to the repository.
+- A real signup sent a confirmation email to Roberto's inbox. The message used
+  the expected Thalory sender and Resend reported `Delivered`, verifying the
+  hosted Supabase Auth → Resend → recipient path.
+- Remaining Issue #9 work includes production deep-link/PKCE handling, password
+  recovery, logout/account-switch cleanup, and durable account deletion. The
+  successful delivery test does not verify that confirmation or recovery links
+  return to the native app correctly.
+
 ### Advisor weather timeout hardening (committed and pushed; PR #58 open)
 - GitHub Actions run `46040664137` for **Send Advisor Tips** failed on
   2026-11-27 because the Supabase Edge Function returned `504 IDLE_TIMEOUT`
