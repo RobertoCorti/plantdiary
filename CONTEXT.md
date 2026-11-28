@@ -1,7 +1,49 @@
 # PlantDiary — Context for AI Coding Agents
 
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
-## Last session: 2026-11-21
+## Last session: 2026-11-28
+
+### Advisor weather timeout hardening (committed and pushed; PR #58 open)
+- GitHub Actions run `46040664137` for **Send Advisor Tips** failed on
+  2026-11-27 because the Supabase Edge Function returned `504 IDLE_TIMEOUT`
+  after 150 seconds. The same revision had succeeded on the previous five days,
+  and the companion watering-reminders workflow succeeded later that day, so
+  the failure was isolated to the advisor request rather than its credentials
+  or a general scheduler outage.
+- Work is on branch `fix/advisor-weather-timeout`. Each Open-Meteo request in
+  `send-advisor-tips` now has a 10-second timeout. Timeout and other network
+  failures log a non-sensitive warning and return `null`, allowing the existing
+  profile loop to continue instead of leaving the whole function idle until the
+  Supabase gateway terminates it. Advisor eligibility and push copy are
+  unchanged.
+- Verification passed after hydrating the iCloud-backed project files:
+  `npx tsc --noEmit`, Deno 2.9.6 checks for all five Edge Functions, all 21 Deno
+  tests, and `git diff --check`. A clean `npm ci` changed no tracked dependency
+  files. The available shell remains Node 25.4.0 while the project is pinned to
+  Node 24.
+- Commit `5c9c8bd` is pushed on `fix/advisor-weather-timeout`, and PR #58 is
+  open. No deployment or production retry has been performed. The hosted
+  `send-advisor-tips` function must be redeployed before production gains the
+  timeout behavior.
+
+### PR #58 CI repair — Expo SDK 57 patch alignment (implemented; awaiting commit)
+- PR #58's first CI run failed only at Expo dependency validation because the
+  current SDK 57 compatibility metadata had advanced by one patch after `main`'s
+  last successful run. The advisor Edge Function and CodeQL checks passed; this
+  was dependency drift rather than an advisor regression.
+- The seven direct dependencies reported by Expo are aligned to the recommended
+  patches: `expo` 57.0.34, `expo-constants` 57.0.25, `expo-dev-client` 57.0.22,
+  `expo-image-picker` 57.0.22, `expo-location` 57.0.24,
+  `expo-notifications` 57.0.26, and `expo-splash-screen` 57.0.12. No validation
+  exclusions or unrelated direct-dependency changes were added.
+- Verification passed: clean `npm ci`, Expo Doctor 21/21, public Expo config,
+  TypeScript, all 61 Node tests, Deno 2.9.6 checks for all five Edge Functions,
+  all 21 Deno tests, iOS and Android production bundle exports, and
+  `git diff --check`. npm reports three moderate advisories; no audit fix was
+  included. The available shell remains Node 25.4.0 while CI uses the pinned
+  Node 24 release.
+- The dependency and lockfile update is not yet committed or pushed. Review and
+  commit approval remain pending before PR #58 can rerun CI.
 
 ### Issue #55 — in-app feedback inbox (merged and production-verified 2026-11-21)
 - Work is on branch `issue/55-feedback-inbox` in four reviewed commits:

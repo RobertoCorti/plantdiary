@@ -23,6 +23,7 @@ import {
 const FORECAST_WINDOW_DAYS = 3; // how far ahead we look / "due to dry" horizon
 const PAST_DAYS = 7; // rolling baseline for "recent average high"
 const HEATWAVE_DELTA_C = 5; // °C above recent average that counts as a heatwave
+const FORECAST_TIMEOUT_MS = 10_000;
 
 interface Plant {
   id: string;
@@ -60,7 +61,20 @@ async function fetchForecast(lat: number, lon: number): Promise<Forecast | null>
     `&daily=temperature_2m_max&past_days=${PAST_DAYS}` +
     `&forecast_days=${FORECAST_WINDOW_DAYS + 1}&timezone=auto`;
 
-  const resp = await fetch(url);
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      signal: AbortSignal.timeout(FORECAST_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const reason =
+      err instanceof Error && err.name === "TimeoutError"
+        ? `timed out after ${FORECAST_TIMEOUT_MS / 1000}s`
+        : `request failed: ${err instanceof Error ? err.message : "Unknown error"}`;
+    console.warn(`Open-Meteo ${reason}; skipping this profile`);
+    return null;
+  }
+
   if (!resp.ok) {
     console.error(`Open-Meteo error: ${resp.status}`);
     return null;
