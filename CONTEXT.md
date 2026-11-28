@@ -1,7 +1,29 @@
 # PlantDiary — Context for AI Coding Agents
 
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
-## Last session: 2026-11-21
+## Last session: 2026-11-28
+
+### Advisor weather timeout hardening (implemented; awaiting commit)
+- GitHub Actions run `46040664137` for **Send Advisor Tips** failed on
+  2026-11-27 because the Supabase Edge Function returned `504 IDLE_TIMEOUT`
+  after 150 seconds. The same revision had succeeded on the previous five days,
+  and the companion watering-reminders workflow succeeded later that day, so
+  the failure was isolated to the advisor request rather than its credentials
+  or a general scheduler outage.
+- Work is on branch `fix/advisor-weather-timeout`. Each Open-Meteo request in
+  `send-advisor-tips` now has a 10-second timeout. Timeout and other network
+  failures log a non-sensitive warning and return `null`, allowing the existing
+  profile loop to continue instead of leaving the whole function idle until the
+  Supabase gateway terminates it. Advisor eligibility and push copy are
+  unchanged.
+- Verification passed after hydrating the iCloud-backed project files:
+  `npx tsc --noEmit`, Deno 2.9.6 checks for all five Edge Functions, all 21 Deno
+  tests, and `git diff --check`. A clean `npm ci` changed no tracked dependency
+  files. The available shell remains Node 25.4.0 while the project is pinned to
+  Node 24.
+- No commit, push, deployment, or production retry has been performed. The
+  hosted `send-advisor-tips` function must be redeployed before production gains
+  the timeout behavior.
 
 ### Issue #55 — in-app feedback inbox (merged and production-verified 2026-11-21)
 - Work is on branch `issue/55-feedback-inbox` in four reviewed commits:
