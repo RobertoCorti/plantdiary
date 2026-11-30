@@ -51,6 +51,7 @@ function initials(email?: string): string {
 
 export default function SettingsScreen({ session, navigation }: Props) {
   const isFocused = useIsFocused();
+  const [loggingOut, setLoggingOut] = useState(false);
   const [notificationState, setNotificationState] =
     useState<NotificationSetupState | null>(null);
 
@@ -74,13 +75,26 @@ export default function SettingsScreen({ session, navigation }: Props) {
     if (isFocused) loadNotificationState();
   }, [isFocused, loadNotificationState]);
 
+  async function logOut() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+    } catch {
+      Alert.alert("Could not log out", "Please try again.");
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+
   function confirmLogout() {
     Alert.alert("Log out", "Are you sure you want to log out?", [
       { text: "Cancel", style: "cancel" },
       {
         text: "Log out",
         style: "destructive",
-        onPress: () => supabase.auth.signOut(),
+        onPress: logOut,
       },
     ]);
   }
@@ -146,9 +160,13 @@ export default function SettingsScreen({ session, navigation }: Props) {
             <Pressable
               style={styles.row}
               onPress={confirmLogout}
+              disabled={loggingOut}
               accessibilityRole="button"
+              accessibilityState={{ disabled: loggingOut, busy: loggingOut }}
             >
-              <Text style={styles.logoutText}>Log out</Text>
+              <Text style={styles.logoutText}>
+                {loggingOut ? "Logging out…" : "Log out"}
+              </Text>
             </Pressable>
           </View>
         </View>

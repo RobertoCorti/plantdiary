@@ -3,6 +3,14 @@
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
 ## Last session: 2026-11-30
 
+### Issue #9 — logout and account switching (verified in simulator)
+- Settings shows progress during logout, disables the action while it runs, and
+  shows a retryable alert if sign-out fails.
+- Roberto verified that logout survived a relaunch and that signing in as a
+  second account showed none of the first account's plants or photos. The
+  logout error path has not been tested on-device.
+- Next: confirmed account deletion and cleanup of owned data and Storage files.
+
 ### Issue #9 — password recovery (verified in iOS Simulator)
 - The login screen can request a password reset email. The existing PKCE
   callback opens the new-password form on Supabase's recovery event.
@@ -18,8 +26,8 @@
   for a session using its existing `plantdiary://auth/callback` handler.
 - Roberto confirmed that signup passed on an Android SDK 57 development build.
   TypeScript and the four auth callback tests passed locally.
-- Still pending: iOS signup verification, logout and account
-  switching cleanup, and durable account deletion. Plan the Expo SDK 58 upgrade
+- Still pending: iOS signup verification and durable account deletion.
+  Plan the Expo SDK 58 upgrade
   separately from Issue #9's auth changes.
 
 ### Issue #9 — production authentication email delivery (configured and verified 2026-11-28)
