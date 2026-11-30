@@ -21,6 +21,7 @@ import {
   getNotificationSetupStatus,
   type NotificationSetupStatus,
 } from "../lib/notifications";
+import { registerPushDevice } from "../lib/pushRegistration";
 import { colors, fonts, radius, spacing, typography } from "../lib/theme";
 import { ScreenHeader } from "./SettingsScreen";
 
@@ -102,17 +103,10 @@ export default function NotificationSettingsScreen({ session, navigation }: Prop
     if (busy) return;
     setBusy(true);
     try {
-      const token = await enablePushNotifications();
-      if (token) {
-        const { error } = await supabase.from("profiles").upsert(
-          { id: session.user.id, push_token: token },
-          { onConflict: "id" }
-        );
-        if (error) {
-          Alert.alert("Setup incomplete", "Permission was granted, but this device could not be registered. Please try again.");
-        }
-      }
+      await registerPushDevice(session.user.id, enablePushNotifications);
       await loadStatus();
+    } catch {
+      Alert.alert("Setup incomplete", "This device could not be registered. Please try again.");
     } finally {
       setBusy(false);
     }

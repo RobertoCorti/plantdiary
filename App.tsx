@@ -33,6 +33,7 @@ import {
   type OnboardingState,
 } from "./src/lib/onboarding";
 import { syncPushTokenIfAuthorized } from "./src/lib/notifications";
+import { registerPushDevice } from "./src/lib/pushRegistration";
 import { log } from "./src/lib/logger";
 import { colors } from "./src/lib/theme";
 import { BreathingMark } from "./src/components/BreathingMark";
@@ -181,17 +182,8 @@ export default function App() {
   useEffect(() => {
     if (!session || recoveringPassword) return;
 
-    syncPushTokenIfAuthorized().then(async (token) => {
-      if (!token) return;
-      const { error } = await supabase.from("profiles").upsert(
-        { id: session.user.id, push_token: token },
-        { onConflict: "id" }
-      );
-      if (error) {
-        log.error("push", "Failed to upsert token to profiles", error.message);
-      } else {
-        log.info("push", "Token saved to profiles", { userId: session.user.id });
-      }
+    registerPushDevice(session.user.id, syncPushTokenIfAuthorized).catch(() => {
+      log.warn("push", "Could not register this device for reminders");
     });
   }, [session?.user.id, recoveringPassword]);
 

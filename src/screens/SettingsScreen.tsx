@@ -16,6 +16,7 @@ import Constants from "expo-constants";
 import Svg, { Circle, Path } from "react-native-svg";
 import type { RootStackParamList } from "../../App";
 import { supabase } from "../lib/supabase";
+import { signOutAndDetachPush } from "../lib/pushRegistration";
 import {
   getNotificationSetupStatus,
   type NotificationSetupState,
@@ -82,8 +83,12 @@ export default function SettingsScreen({ session, navigation }: Props) {
     if (accountActionBusy) return;
     setLoggingOut(true);
     try {
-      const { error } = await supabase.auth.signOut();
-      if (error) throw error;
+      if (accountDeleted) {
+        const { error } = await supabase.auth.signOut({ scope: "local" });
+        if (error) throw error;
+      } else {
+        await signOutAndDetachPush(session.user.id);
+      }
     } catch {
       Alert.alert("Could not log out", "Please try again.");
     } finally {
