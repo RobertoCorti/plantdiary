@@ -14,6 +14,10 @@
   confirmed. The local two-account SQL test verified the three new cascades.
 
 ### Issue #9 — logout and account switching (verified in simulator)
+- Logout waits for in-flight push registration, clears the profile token when
+  it matches this device, and signs out only the current session. If cleanup
+  fails, logout can be retried. Roberto confirmed the two-account push token
+  handoff on a physical device.
 - Settings shows progress during logout, disables the action while it runs, and
   shows a retryable alert if sign-out fails.
 - Roberto verified that logout survived a relaunch and that signing in as a
