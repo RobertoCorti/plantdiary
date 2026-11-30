@@ -11,11 +11,26 @@ const SecureStoreAdapter = {
   removeItem: (key: string) => SecureStore.deleteItemAsync(key),
 };
 
+const recoveryKey = "plantdiary-password-recovery";
+
+export const recoveryStateStorage = {
+  read: () => Platform.OS === "web"
+    ? globalThis.localStorage.getItem(recoveryKey)
+    : SecureStoreAdapter.getItem(recoveryKey),
+  save: (userId: string) => Platform.OS === "web"
+    ? globalThis.localStorage.setItem(recoveryKey, userId)
+    : SecureStoreAdapter.setItem(recoveryKey, userId),
+  clear: () => Platform.OS === "web"
+    ? globalThis.localStorage.removeItem(recoveryKey)
+    : SecureStoreAdapter.removeItem(recoveryKey),
+};
+
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     storage: Platform.OS === "web" ? undefined : SecureStoreAdapter,
     autoRefreshToken: true,
     persistSession: true,
     detectSessionInUrl: false,
+    flowType: "pkce",
   },
 });

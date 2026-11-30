@@ -25,7 +25,7 @@ import {
   IBMPlexMono_400Regular,
   IBMPlexMono_500Medium,
 } from "@expo-google-fonts/ibm-plex-mono";
-import { supabase } from "./src/lib/supabase";
+import { recoveryStateStorage, supabase } from "./src/lib/supabase";
 import { completeAuthCallback } from "./src/lib/auth";
 import {
   createOnboardingReplayState,
@@ -33,11 +33,12 @@ import {
   type OnboardingState,
 } from "./src/lib/onboarding";
 import { syncPushTokenIfAuthorized } from "./src/lib/notifications";
+import { registerPushDevice } from "./src/lib/pushRegistration";
 import { log } from "./src/lib/logger";
 import { colors } from "./src/lib/theme";
 import { BreathingMark } from "./src/components/BreathingMark";
 import { SplashReveal } from "./src/components/SplashReveal";
-import AuthScreen from "./src/screens/AuthScreen";
+import AuthScreen, { ResetPasswordScreen } from "./src/screens/AuthScreen";
 import HomeScreen from "./src/screens/HomeScreen";
 import AddPlantScreen from "./src/screens/AddPlantScreen";
 import PlantProfileScreen from "./src/screens/PlantProfileScreen";
@@ -68,6 +69,7 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
+  const [recoveringPassword, setRecoveringPassword] = useState(false);
   const [loading, setLoading] = useState(true);
   const [onboardingState, setOnboardingState] = useState<OnboardingState | null>(null);
   const [onboardingLoading, setOnboardingLoading] = useState(false);
@@ -103,15 +105,26 @@ export default function App() {
   }, [fontsReady]);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setLoading(false);
-    });
-
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange(async (event, session) => {
+      try {
+        if (event === "PASSWORD_RECOVERY" && session) {
+          setRecoveringPassword(true);
+          await recoveryStateStorage.save(session.user.id);
+        } else if (event === "INITIAL_SESSION" && session) {
+          setRecoveringPassword((await recoveryStateStorage.read()) === session.user.id);
+        } else if (event === "SIGNED_OUT") {
+          await recoveryStateStorage.clear();
+          setRecoveringPassword(false);
+        }
+      } catch {
+        log.warn("auth", "Could not read or update saved password recovery state");
+        if (session) setRecoveringPassword(true);
+        else setRecoveringPassword(false);
+      }
       setSession(session);
+      if (event === "INITIAL_SESSION") setLoading(false);
     });
 
     return () => subscription.unsubscribe();
@@ -119,7 +132,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    if (!session) {
+    if (!session || recoveringPassword) {
       setOnboardingState(null);
       setOnboardingUserId(null);
       setOnboardingError(false);
@@ -145,16 +158,16 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [session?.user.id, onboardingRetry]);
+  }, [session?.user.id, onboardingRetry, recoveringPassword]);
 
   useEffect(() => {
     async function handleUrl(url: string) {
       try {
         await completeAuthCallback(supabase, url);
       } catch (error) {
-        const message = error instanceof Error ? error.message : "The confirmation link could not be opened.";
-        log.warn("auth", "Email confirmation callback failed", message);
-        Alert.alert("Confirmation link problem", message);
+        const message = error instanceof Error ? error.message : "The email link could not be opened.";
+        log.warn("auth", "Email auth callback failed");
+        Alert.alert("Email link problem", message);
       }
     }
 
@@ -167,21 +180,12 @@ export default function App() {
 
   // Refresh an existing push authorization without prompting after login.
   useEffect(() => {
-    if (!session) return;
+    if (!session || recoveringPassword) return;
 
-    syncPushTokenIfAuthorized().then(async (token) => {
-      if (!token) return;
-      const { error } = await supabase.from("profiles").upsert(
-        { id: session.user.id, push_token: token },
-        { onConflict: "id" }
-      );
-      if (error) {
-        log.error("push", "Failed to upsert token to profiles", error.message);
-      } else {
-        log.info("push", "Token saved to profiles", { userId: session.user.id });
-      }
+    registerPushDevice(session.user.id, syncPushTokenIfAuthorized).catch(() => {
+      log.warn("push", "Could not register this device for reminders");
     });
-  }, [session?.user.id]);
+  }, [session?.user.id, recoveringPassword]);
 
   // Native splash holds while fonts download.
   if (!fontsReady) return null;
@@ -189,6 +193,10 @@ export default function App() {
   // SplashReveal: cream frond strokes onto forest, then wordmark settles in.
   if (!revealDone) {
     return <SplashReveal onDone={() => setRevealDone(true)} />;
+  }
+
+  if (session && recoveringPassword) {
+    return <ResetPasswordScreen key={session.user.id} />;
   }
 
   // Splash finished before auth resolved — calm holding state.

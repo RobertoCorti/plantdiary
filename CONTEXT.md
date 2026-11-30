@@ -1,7 +1,58 @@
 # PlantDiary — Context for AI Coding Agents
 
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
-## Last session: 2026-11-28
+## Last session: 2026-11-30
+
+### Issue #9 — account deletion (end-to-end test passed)
+- Roberto applied migration `00014_account_deletion_cascades.sql` and deployed
+  the `delete-account` Edge Function to hosted Supabase.
+- Settings asks for confirmation. The function verifies the caller, removes
+  their plant photos before deleting the Auth user, and the app signs out after
+  the server confirms deletion.
+- Roberto reported a successful end-to-end deletion test with a disposable
+  account. Separate inspection of Auth, Storage, and a second account was not
+  confirmed. The local two-account SQL test verified the three new cascades.
+
+### Issue #9 — logout and account switching (verified in simulator)
+- Logout waits for in-flight push registration, clears the profile token when
+  it matches this device, and signs out only the current session. If cleanup
+  fails, logout can be retried. Roberto confirmed the two-account push token
+  handoff on a physical device.
+- Settings shows progress during logout, disables the action while it runs, and
+  shows a retryable alert if sign-out fails.
+- Roberto verified that logout survived a relaunch and that signing in as a
+  second account showed none of the first account's plants or photos. The
+  logout error path has not been tested on-device.
+
+### Issue #9 — password recovery (verified in iOS Simulator)
+- The login screen can request a password reset email. The existing PKCE
+  callback opens the new-password form on Supabase's recovery event.
+- The app saves the recovering account ID locally to restore the form after
+  app restart. Saving the password signs out on the current device and
+  returns the user to login.
+- Roberto verified the reset email flow, force-quit and relaunch on the
+  password form, and sign-in after updating the password in the iOS Simulator.
+  Android recovery and physical iOS signup verification remain pending.
+
+### Issue #9 — signup confirmation on Android (verified 2026-11-30)
+- Enabled PKCE in the Supabase client. The app exchanges the confirmation code
+  for a session using its existing `plantdiary://auth/callback` handler.
+- Roberto confirmed that signup passed on an Android SDK 57 development build.
+  TypeScript and the four auth callback tests passed locally.
+- Physical iOS signup verification remains pending. Plan the Expo SDK 58
+  upgrade separately from Issue #9's auth changes.
+
+### Issue #9 — production authentication email delivery (configured and verified 2026-11-28)
+- **Thalory** is the selected product name, and Roberto registered
+  `thalory.app` through Cloudflare. The app, repository, and existing product
+  copy have not been renamed yet.
+- Resend verified the dedicated authentication sending domain
+  `auth.thalory.app`. The Supabase Resend partner integration configured custom
+  SMTP with sender `Thalory <no-reply@auth.thalory.app>`; no SMTP credentials or
+  other secrets were added to the repository.
+- A real signup sent a confirmation email to Roberto's inbox. The message used
+  the expected Thalory sender and Resend reported `Delivered`, verifying the
+  hosted Supabase Auth → Resend → recipient path.
 
 ### Advisor weather timeout hardening (committed and pushed; PR #58 open)
 - GitHub Actions run `46040664137` for **Send Advisor Tips** failed on
