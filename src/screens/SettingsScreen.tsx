@@ -52,6 +52,9 @@ function initials(email?: string): string {
 export default function SettingsScreen({ session, navigation }: Props) {
   const isFocused = useIsFocused();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [accountDeleted, setAccountDeleted] = useState(false);
+  const accountActionBusy = loggingOut || deletingAccount;
   const [notificationState, setNotificationState] =
     useState<NotificationSetupState | null>(null);
 
@@ -76,7 +79,7 @@ export default function SettingsScreen({ session, navigation }: Props) {
   }, [isFocused, loadNotificationState]);
 
   async function logOut() {
-    if (loggingOut) return;
+    if (accountActionBusy) return;
     setLoggingOut(true);
     try {
       const { error } = await supabase.auth.signOut();
@@ -89,6 +92,10 @@ export default function SettingsScreen({ session, navigation }: Props) {
   }
 
   function confirmLogout() {
+    if (accountDeleted) {
+      void logOut();
+      return;
+    }
     Alert.alert("Log out", "Are you sure you want to log out?", [
       { text: "Cancel", style: "cancel" },
       {
@@ -97,6 +104,61 @@ export default function SettingsScreen({ session, navigation }: Props) {
         onPress: logOut,
       },
     ]);
+  }
+
+  async function deleteAccount() {
+    if (accountActionBusy || accountDeleted) return;
+    setDeletingAccount(true);
+    let deleted = false;
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error || data.session?.user.id !== session.user.id) {
+        Alert.alert("Sign in again", "Sign in again before deleting your account.");
+        return;
+      }
+
+      const response = await fetch(
+        `${process.env.EXPO_PUBLIC_SUPABASE_URL}/functions/v1/delete-account`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${data.session.access_token}`,
+            apikey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
+          },
+        },
+      );
+      if (response.status === 401) {
+        Alert.alert("Sign in again", "Sign in again before deleting your account.");
+        return;
+      }
+      if (!response.ok || (await response.json()).deleted !== true) {
+        throw new Error("Deletion was not confirmed");
+      }
+
+      deleted = true;
+      setAccountDeleted(true);
+      const { error: signOutError } = await supabase.auth.signOut({ scope: "local" });
+      if (signOutError) throw signOutError;
+    } catch {
+      if (deleted) {
+        Alert.alert("Account deleted", "Tap Log out to finish signing out on this device.");
+      } else {
+        Alert.alert("Could not confirm deletion", "Check your connection and try again.");
+      }
+    } finally {
+      setDeletingAccount(false);
+    }
+  }
+
+  function confirmDeleteAccount() {
+    Alert.alert(
+      "Delete your account?",
+      "This permanently deletes your account, plants, photos, and care history.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Delete account", style: "destructive", onPress: deleteAccount },
+      ],
+    );
   }
 
   return (
@@ -160,12 +222,26 @@ export default function SettingsScreen({ session, navigation }: Props) {
             <Pressable
               style={styles.row}
               onPress={confirmLogout}
-              disabled={loggingOut}
+              disabled={accountActionBusy}
               accessibilityRole="button"
-              accessibilityState={{ disabled: loggingOut, busy: loggingOut }}
+              accessibilityState={{ disabled: accountActionBusy, busy: loggingOut }}
             >
               <Text style={styles.logoutText}>
                 {loggingOut ? "Logging out…" : "Log out"}
+              </Text>
+            </Pressable>
+            <Pressable
+              style={[styles.row, styles.rowDivider]}
+              onPress={confirmDeleteAccount}
+              disabled={accountActionBusy || accountDeleted}
+              accessibilityRole="button"
+              accessibilityState={{
+                disabled: accountActionBusy || accountDeleted,
+                busy: deletingAccount,
+              }}
+            >
+              <Text style={styles.logoutText}>
+                {deletingAccount ? "Deleting account…" : accountDeleted ? "Account deleted" : "Delete account"}
               </Text>
             </Pressable>
           </View>
