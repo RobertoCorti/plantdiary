@@ -3,12 +3,22 @@
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
 ## Last session: 2026-11-30
 
+### Issue #9 — password recovery (verified in iOS Simulator)
+- The login screen can request a password reset email. The existing PKCE
+  callback opens the new-password form on Supabase's recovery event.
+- The app saves the recovering account ID locally to restore the form after
+  app restart. Saving the password signs out on the current device and
+  returns the user to login.
+- Roberto verified the reset email flow, force-quit and relaunch on the
+  password form, and sign-in after updating the password in the iOS Simulator.
+  Android recovery and physical iOS signup verification remain pending.
+
 ### Issue #9 — signup confirmation on Android (verified 2026-11-30)
 - Enabled PKCE in the Supabase client. The app exchanges the confirmation code
   for a session using its existing `plantdiary://auth/callback` handler.
 - Roberto confirmed that signup passed on an Android SDK 57 development build.
   TypeScript and the four auth callback tests passed locally.
-- Still pending: iOS signup verification, password recovery, logout and account
+- Still pending: iOS signup verification, logout and account
   switching cleanup, and durable account deletion. Plan the Expo SDK 58 upgrade
   separately from Issue #9's auth changes.
 
