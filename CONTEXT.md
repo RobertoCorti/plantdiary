@@ -1,7 +1,16 @@
 # PlantDiary — Context for AI Coding Agents
 
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
-## Last session: 2026-11-28
+## Last session: 2026-11-30
+
+### Issue #9 — signup confirmation on Android (verified 2026-11-30)
+- Enabled PKCE in the Supabase client. The app exchanges the confirmation code
+  for a session using its existing `plantdiary://auth/callback` handler.
+- Roberto confirmed that signup passed on an Android SDK 57 development build.
+  TypeScript and the four auth callback tests passed locally.
+- Still pending: iOS signup verification, password recovery, logout and account
+  switching cleanup, and durable account deletion. Plan the Expo SDK 58 upgrade
+  separately from Issue #9's auth changes.
 
 ### Issue #9 — production authentication email delivery (configured and verified 2026-11-28)
 - **Thalory** is the selected product name, and Roberto registered
@@ -14,10 +23,6 @@
 - A real signup sent a confirmation email to Roberto's inbox. The message used
   the expected Thalory sender and Resend reported `Delivered`, verifying the
   hosted Supabase Auth → Resend → recipient path.
-- Remaining Issue #9 work includes production deep-link/PKCE handling, password
-  recovery, logout/account-switch cleanup, and durable account deletion. The
-  successful delivery test does not verify that confirmation or recovery links
-  return to the native app correctly.
 
 ### Advisor weather timeout hardening (committed and pushed; PR #58 open)
 - GitHub Actions run `46040664137` for **Send Advisor Tips** failed on
