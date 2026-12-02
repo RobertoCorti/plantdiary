@@ -5,6 +5,13 @@ create role authenticated;
 create role anon;
 create schema auth;
 create table auth.users (id uuid primary key);
+-- Minimal Storage metadata fixture, deliberately invisible to callers under RLS.
+create schema storage;
+create table storage.objects (bucket_id text not null, name text not null,
+ primary key (bucket_id, name));
+alter table storage.objects enable row level security;
+grant usage on schema storage to authenticated;
+grant select on storage.objects to authenticated;
 create function auth.uid() returns uuid language sql stable as $$
   select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
 $$;
@@ -63,7 +70,8 @@ do $$ begin
  assert (select count(*)=1 from public.plants), 'foreign plant deleted';
  assert not exists(select from public.plant_photo_cleanup), 'foreign queue exposed';
 end; $$;
-delete from public.plant_photo_cleanup;
+select public.acknowledge_plant_photo_cleanup('10000000-0000-4000-8000-000000000001',
+ '00000000-0000-4000-8000-000000000001/a.jpg');
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',true);
 do $$ begin
  assert (select count(*)=1 from public.plant_photo_cleanup), 'foreign acknowledgement allowed';
@@ -94,9 +102,45 @@ do $$ begin
   raise exception 'Missing identity accepted';
  exception when insufficient_privilege then null; end;
 end; $$;
--- Acknowledge only after Storage success; later retries cannot recreate work.
+-- An existing object, even hidden by Storage RLS, must keep its queue row.
+reset role;
+insert into storage.objects values ('plant-photos','00000000-0000-4000-8000-000000000001/a.jpg');
+set local role authenticated;
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',true);
-delete from public.plant_photo_cleanup;
+do $$ begin
+ assert not exists(select from storage.objects), 'fixture must be hidden by RLS';
+ assert not public.acknowledge_plant_photo_cleanup('10000000-0000-4000-8000-000000000001',
+  '00000000-0000-4000-8000-000000000001/a.jpg'), 'existing object acknowledged';
+ assert (select count(*)=1 from public.plant_photo_cleanup), 'pending object lost';
+ begin
+  delete from public.plant_photo_cleanup;
+  raise exception 'Direct acknowledgement bypass allowed';
+ exception when insufficient_privilege then null; end;
+ begin
+  perform public.acknowledge_plant_photo_cleanup(null, null);
+  raise exception 'Null acknowledgement accepted';
+ exception when invalid_parameter_value then null; end;
+end; $$;
+select set_config('request.jwt.claim.sub','',true);
+do $$ begin
+ begin
+  perform public.acknowledge_plant_photo_cleanup('10000000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-000000000001/a.jpg');
+  raise exception 'Missing identity acknowledgement allowed';
+ exception when insufficient_privilege then null; end;
+end; $$;
+-- Simulate confirmed Storage deletion. Another bucket's same name is irrelevant.
+reset role;
+delete from storage.objects where bucket_id='plant-photos';
+insert into storage.objects values ('other-bucket','00000000-0000-4000-8000-000000000001/a.jpg');
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',true);
+do $$ begin
+ assert public.acknowledge_plant_photo_cleanup('10000000-0000-4000-8000-000000000001',
+  '00000000-0000-4000-8000-000000000001/a.jpg'), 'absent object not acknowledged';
+ assert public.acknowledge_plant_photo_cleanup('10000000-0000-4000-8000-000000000001',
+  '00000000-0000-4000-8000-000000000001/a.jpg'), 'acknowledgement retry failed';
+end; $$;
 select public.delete_plant('10000000-0000-4000-8000-000000000001');
 do $$ begin
  assert not exists(select from public.plant_photo_cleanup), 'retry recreated cleanup';
@@ -106,6 +150,11 @@ do $$ begin
  begin
   perform public.delete_plant('10000000-0000-4000-8000-000000000002');
   raise exception 'Anonymous execution allowed';
+ exception when insufficient_privilege then null; end;
+ begin
+  perform public.acknowledge_plant_photo_cleanup('10000000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-000000000001/a.jpg');
+  raise exception 'Anonymous acknowledgement allowed';
  exception when insufficient_privilege then null; end;
 end; $$;
 rollback;

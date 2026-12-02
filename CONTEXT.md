@@ -3,21 +3,20 @@
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
 ## Last session: 2026-12-02
 
-### Issue #52 — recoverable plant deletion (implemented; deployment/device checks pending)
+### Issue #52 — recoverable plant deletion (hardening in progress; do not deploy yet)
 - The active objective is Issue #52. GitHub Issue #9 was checked and is already
   closed; its authentication/account-deletion implementation merged in PR #59.
 - Branch: `issue/52-recoverable-plant-deletion`. Database migration and SQL tests
   are committed and pushed as `15ad451`; client recovery and tests are committed
-  and pushed as `35b205f`. Roberto approved the UI result and explicitly authorized
-  its documentation update and commit without further review for this step.
+  and pushed as `35b205f`; UI messages and their handoff are pushed as `87c2352`.
 - New manual migration `00015_recoverable_plant_deletion.sql` adds the
   `plant_photo_cleanup` queue and authenticated `delete_plant(uuid)` RPC.
   The RPC checks ownership, locks the plant, preserves distinct canonical photo
   paths, and deletes the plant in one transaction. Existing foreign keys cascade
   events and journal entries. Missing/foreign plant IDs are indistinguishable
   no-ops, so retries do not duplicate or recreate acknowledged cleanup work.
-- Queue rows survive plant deletion and are readable/deletable only by their
-  owner. Clients cannot insert queue rows directly. Unexpected or foreign photo
+- Queue rows survive plant deletion and are readable only by their owner.
+  Clients cannot insert or delete queue rows directly. Unexpected or foreign photo
   paths reject deletion before references are lost. Migration 00006 already
   supplies event cascades; the client now uses the RPC instead of deleting events
   and the plant separately.
@@ -25,8 +24,13 @@
   (rollback after forced failure, cascades, retries, ownership, queue permissions,
   invalid photo references, no-photo deletion, missing identity, anonymous denial),
   `npx tsc --noEmit`, and whitespace checks. The temporary container was removed.
-- The client removes queued Storage objects and acknowledges exact queue rows
-  only after Storage success. Failed reads, removals, or acknowledgements leave
+- The client removes queued Storage objects, then uses the guarded
+  `acknowledge_plant_photo_cleanup(uuid,text)` RPC to acknowledge exact queue rows.
+  It checks the caller's queue row and independently verifies absence in
+  `storage.objects` for the `plant-photos` bucket, bypassing caller Storage RLS.
+  An HTTP success with zero/partial removals cannot discard still-present files.
+  Already-absent files and repeated acknowledgements converge safely.
+  Failed reads, removals, or acknowledgements leave
   work recoverable. `deletePlant` returns `photoCleanupPending` separately from
   RPC errors. The profile now returns to the previous screen after confirmed
   deletion and displays "Plant removed" with an explanation when photo cleanup
@@ -44,7 +48,25 @@
   hosted Storage and native lifecycle behavior remain to be verified.
 - UI verification passed: TypeScript, all 73 Node tests, and whitespace checks.
   Native alert presentation and navigation have not yet been verified on-device.
-- Not yet done: apply migration 00015 manually in hosted Supabase before running
+- Pre-migration review reproduced four gaps: false completion on empty/partial
+  Storage success; cleanup of a photo still referenced by another live plant;
+  no timeout for a stalled Storage request; a failing first batch starving later
+  cleanup batches. Additional local checks passed for six concurrent deletions,
+  onboarding-link clearing, queue-insert rollback, account-deletion cascade, and
+  five UI-handler outcomes. Native UI and hosted Storage were not exercised.
+- The first gap is corrected. Roberto authorized the documentation update and
+  commit without additional review for this change. Migration 00015 is edited
+  in place because it has not been applied remotely. Direct queue
+  DELETE permission is removed in favor of the guarded acknowledgement RPC.
+  Verification passed: TypeScript, all 78 Node tests, whitespace checks, and
+  PostgreSQL 16 SQL tests covering existing/absent objects, hidden Storage rows,
+  owner isolation, direct-delete denial, anonymous/missing-identity denial,
+  invalid arguments, and repeated acknowledgements. Node regressions cover empty
+  and partial Storage success, already-absent files, malformed acknowledgements,
+  and lost acknowledgement responses. Storage metadata is a local SQL fixture.
+- Before deployment, still fix shared-photo protection, request timeouts, and
+  cleanup starvation in separate approved changes. Keep migration 00015 on hold.
+- Then apply migration 00015 manually in hosted Supabase before running
   the new client; complete Android/iOS and hosted failure/recovery verification;
   open and merge the PR after the required checks and review.
   No production change was performed. Issue #52 remains open.

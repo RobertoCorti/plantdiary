@@ -100,15 +100,20 @@ export async function resumePlantPhotoCleanup(
       const { error: storageError } = await supabase.storage.from("plant-photos").remove(paths);
       if (storageError) throw storageError;
 
-      // Acknowledge exact rows only after Storage confirms success. Any failure
-      // leaves remaining rows available; already-removed objects are safe to retry.
+      // Storage can return success for a partial/empty deletion. The database
+      // independently verifies absence before removing each exact queue row.
+      let pending = false;
       for (const row of data) {
         await requireCurrentAccount(supabase, userId);
-        const { error: ackError } = await supabase.from("plant_photo_cleanup")
-          .delete().eq("user_id", userId).eq("plant_id", row.plant_id)
-          .eq("object_path", row.object_path);
+        const { data: acknowledged, error: ackError } = await supabase.rpc(
+          "acknowledge_plant_photo_cleanup",
+          { p_plant_id: row.plant_id, p_object_path: row.object_path }
+        );
         if (ackError) throw ackError;
+        if (typeof acknowledged !== "boolean") throw new Error("Cleanup could not be confirmed");
+        if (!acknowledged) pending = true;
       }
+      if (pending) return true;
     }
   } catch {
     log.warn("events", "Photo cleanup remains pending");

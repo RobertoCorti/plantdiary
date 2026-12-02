@@ -1,6 +1,6 @@
 -- Apply manually before installing the #52 client change. Requires 00006/00011.
--- Storage deletion is separate: clients remove objects, then acknowledge by
--- deleting their queue rows. Failed/ambiguous Storage calls must retain rows.
+-- Storage deletion is separate: clients remove objects, then call the guarded
+-- acknowledgement RPC. Queue rows can only disappear once object metadata is gone.
 
 create table public.plant_photo_cleanup (
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -12,11 +12,9 @@ create table public.plant_photo_cleanup (
 );
 alter table public.plant_photo_cleanup enable row level security;
 revoke all on public.plant_photo_cleanup from public, anon, authenticated;
-grant select, delete on public.plant_photo_cleanup to authenticated;
+grant select on public.plant_photo_cleanup to authenticated;
 create policy "owners read pending photo cleanup" on public.plant_photo_cleanup
   for select to authenticated using (user_id = auth.uid());
-create policy "owners acknowledge photo cleanup" on public.plant_photo_cleanup
-  for delete to authenticated using (user_id = auth.uid());
 
 create function public.delete_plant(p_plant_id uuid)
 returns void
@@ -63,3 +61,37 @@ end;
 $$;
 revoke all on function public.delete_plant(uuid) from public, anon;
 grant execute on function public.delete_plant(uuid) to authenticated;
+
+-- Do not infer success from Storage's HTTP status or an empty result: DELETE
+-- policies can silently filter objects. Check metadata independently of caller
+-- Storage RLS, but only for an exact queue row belonging to this caller.
+create function public.acknowledge_plant_photo_cleanup(p_plant_id uuid, p_object_path text)
+returns boolean
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  caller uuid := auth.uid();
+begin
+  if caller is null then
+    raise exception 'Sign in to acknowledge photo cleanup' using errcode = '42501';
+  end if;
+  if p_plant_id is null or p_object_path is null then
+    raise exception 'Plant ID and object path are required' using errcode = '22023';
+  end if;
+  perform 1 from public.plant_photo_cleanup
+    where user_id = caller and plant_id = p_plant_id and object_path = p_object_path
+    for update;
+  -- Includes foreign rows: no Storage lookup and no cross-account disclosure.
+  if not found then return true; end if;
+
+  if exists (select from storage.objects
+    where bucket_id = 'plant-photos' and name = p_object_path) then
+    return false;
+  end if;
+  delete from public.plant_photo_cleanup
+    where user_id = caller and plant_id = p_plant_id and object_path = p_object_path;
+  return true;
+end;
+$$;
+revoke all on function public.acknowledge_plant_photo_cleanup(uuid, text) from public, anon;
+grant execute on function public.acknowledge_plant_photo_cleanup(uuid, text) to authenticated;

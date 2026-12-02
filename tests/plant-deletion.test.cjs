@@ -22,11 +22,24 @@ function setup() {
     user: 'owner', queue: [], objects: new Set(['owner/a.jpg']), deleted: false,
     rpcError: false, lostRpcResponse: false, readError: false,
     storageError: false, lostStorageResponse: false, ackError: false,
+    retainedPaths: new Set(), malformedAck: false, lostAckResponse: false,
     switchAfterRead: false, switchAfterStorage: false, calls: [],
   };
   s.db = {
     auth: { getSession: async () => ({ data: { session: s.user ? { user: { id: s.user } } : null }, error: null }) },
     rpc: async (name, args) => {
+      if (name === 'acknowledge_plant_photo_cleanup') {
+        s.calls.push('ack');
+        if (s.ackError) return { data: null, error: new Error('ack failed') };
+        if (s.malformedAck) return { data: null, error: null };
+        const matches = row => row.user_id === s.user &&
+          row.plant_id === args.p_plant_id && row.object_path === args.p_object_path;
+        if (s.queue.some(matches) && s.objects.has(args.p_object_path)) {
+          return { data: false, error: null };
+        }
+        s.queue = s.queue.filter(row => !matches(row));
+        return { data: true, error: s.lostAckResponse ? new Error('ack response lost') : null };
+      }
       assert.equal(name, 'delete_plant');
       assert.equal(args.p_plant_id, 'plant');
       s.calls.push('rpc');
@@ -39,27 +52,21 @@ function setup() {
     },
     from(table) {
       assert.equal(table, 'plant_photo_cleanup', 'client must not directly delete plant/history');
-      let action = 'read';
       let limit = Infinity;
       const filters = [];
       const query = {
-        select() { return query; }, delete() { action = 'ack'; return query; },
+        select() { return query; },
         eq(key, value) { filters.push([key, value]); return query; },
         order() { return query; }, limit(value) { limit = value; return query; },
         then(resolve, reject) {
           return Promise.resolve().then(() => {
             assert(filters.some(([key, value]) => key === 'user_id' && value === 'owner'));
             const matches = (row) => row.user_id === s.user && filters.every(([key, value]) => row[key] === value);
-            s.calls.push(action);
-            if (action === 'read') {
-              if (s.readError) throw new Error('read failed');
-              const rows = s.queue.filter(matches).slice(0, limit).map(row => ({ ...row }));
-              if (s.switchAfterRead) s.user = 'other';
-              return { data: rows, error: null };
-            }
-            if (s.ackError) return { error: new Error('ack failed') };
-            s.queue = s.queue.filter(row => !matches(row));
-            return { error: null };
+            s.calls.push('read');
+            if (s.readError) throw new Error('read failed');
+            const rows = s.queue.filter(matches).slice(0, limit).map(row => ({ ...row }));
+            if (s.switchAfterRead) s.user = 'other';
+            return { data: rows, error: null };
           }).then(resolve, reject);
         },
       };
@@ -70,13 +77,14 @@ function setup() {
       return { async remove(paths) {
         s.calls.push('storage');
         if (s.storageError) return { error: new Error('storage failed') };
+        const removed = [];
         for (const path of paths) {
           assert(path.startsWith(`${s.user}/`));
-          s.objects.delete(path);
+          if (!s.retainedPaths.has(path) && s.objects.delete(path)) removed.push({ name: path });
         }
         if (s.switchAfterStorage) s.user = 'other';
         if (s.lostStorageResponse) throw new Error('storage response lost');
-        return { data: [], error: null };
+        return { data: removed, error: null };
       } };
     } },
   };
@@ -157,4 +165,44 @@ test('foreign photo reference fails closed without removing files', async () => 
   assert.equal(await load().resumePlantPhotoCleanup(s.db, 'owner'), true);
   assert(!s.calls.includes('storage'));
   assert.equal(s.queue.length, 1);
+});
+
+test('empty Storage success retains the queue when the object still exists', async () => {
+  const s = setup(); s.retainedPaths.add('owner/a.jpg');
+  assert.equal((await load().deletePlant(s.db, plant)).photoCleanupPending, true);
+  assert.equal(s.queue.length, 1);
+  assert.equal(s.objects.size, 1);
+  s.retainedPaths.clear();
+  assert.equal(await load().resumePlantPhotoCleanup(s.db, 'owner'), false);
+  assert.equal(s.queue.length, 0);
+});
+
+test('partial Storage success acknowledges only the absent files', async () => {
+  const s = setup();
+  s.queue = ['a', 'b', 'c'].map(name => ({ user_id: 'owner', plant_id: 'plant', object_path: `owner/${name}.jpg` }));
+  s.objects = new Set(s.queue.map(row => row.object_path));
+  s.retainedPaths.add('owner/b.jpg');
+  assert.equal(await load().resumePlantPhotoCleanup(s.db, 'owner'), true);
+  assert.deepEqual(s.queue.map(row => row.object_path), ['owner/b.jpg']);
+  assert.deepEqual([...s.objects], ['owner/b.jpg']);
+});
+
+test('already absent object is acknowledged even with an empty Storage response', async () => {
+  const s = setup(); s.objects.clear();
+  assert.equal((await load().deletePlant(s.db, plant)).photoCleanupPending, false);
+  assert.equal(s.queue.length, 0);
+});
+
+test('malformed acknowledgement cannot report completion or discard work', async () => {
+  const s = setup(); s.malformedAck = true;
+  assert.equal((await load().deletePlant(s.db, plant)).photoCleanupPending, true);
+  assert.equal(s.queue.length, 1);
+});
+
+test('lost acknowledgement response converges on a fresh recovery pass', async () => {
+  const s = setup(); s.lostAckResponse = true;
+  assert.equal((await load().deletePlant(s.db, plant)).photoCleanupPending, true);
+  assert.equal(s.queue.length, 0);
+  s.lostAckResponse = false;
+  assert.equal(await load().resumePlantPhotoCleanup(s.db, 'owner'), false);
 });
