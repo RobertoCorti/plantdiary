@@ -374,14 +374,26 @@ export default function PlantProfileScreen({
   }
 
   async function handleRemovePlant() {
-    if (!plant) return;
+    if (!plant || removing) return;
     setRemoving(true);
+    let photoCleanupPending: boolean;
     try {
-      await deletePlant(supabase, plant);
-      navigation.goBack();
+      ({ photoCleanupPending } = await deletePlant(supabase, plant));
     } catch {
-      Alert.alert("Error", "Could not remove the plant. Please try again.");
       setRemoving(false);
+      Alert.alert(
+        "Removal not confirmed",
+        "We couldn't confirm whether the plant was removed. Check your connection and try again. Retrying is safe."
+      );
+      return;
+    }
+
+    navigation.goBack();
+    if (photoCleanupPending) {
+      Alert.alert(
+        "Plant removed",
+        "Your plant, timeline, and journal have been removed. Photo deletion is still pending. We'll retry when you next open or return to the app while signed in and connected."
+      );
     }
   }
 

@@ -3,12 +3,13 @@
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
 ## Last session: 2026-12-02
 
-### Issue #52 — recoverable plant deletion (client approved; not deployed)
+### Issue #52 — recoverable plant deletion (implemented; deployment/device checks pending)
 - The active objective is Issue #52. GitHub Issue #9 was checked and is already
   closed; its authentication/account-deletion implementation merged in PR #59.
 - Branch: `issue/52-recoverable-plant-deletion`. Database migration and SQL tests
-  are committed and pushed as `15ad451`. Roberto approved the client implementation
-  and test results; the client commit and this handoff update are pending.
+  are committed and pushed as `15ad451`; client recovery and tests are committed
+  and pushed as `35b205f`. Roberto approved the UI result and explicitly authorized
+  its documentation update and commit without further review for this step.
 - New manual migration `00015_recoverable_plant_deletion.sql` adds the
   `plant_photo_cleanup` queue and authenticated `delete_plant(uuid)` RPC.
   The RPC checks ownership, locks the plant, preserves distinct canonical photo
@@ -27,7 +28,11 @@
 - The client removes queued Storage objects and acknowledges exact queue rows
   only after Storage success. Failed reads, removals, or acknowledgements leave
   work recoverable. `deletePlant` returns `photoCleanupPending` separately from
-  RPC errors; the profile does not yet display this result.
+  RPC errors. The profile now returns to the previous screen after confirmed
+  deletion and displays "Plant removed" with an explanation when photo cleanup
+  remains pending. An unconfirmed RPC result keeps the profile open with
+  "Removal not confirmed" and explains that retrying is safe. The original
+  destructive confirmation remains in place.
 - `App.tsx` resumes cleanup after login/restart and on foreground return, without
   blocking navigation. Cleanup checks the current account before each stage,
   scopes queries to the owner, and processes bounded batches. Reconnection while
@@ -37,9 +42,11 @@
   lost responses, acknowledgement failure, recovery with a fresh module, account
   changes, pagination, and foreign photo references. These use mocked services;
   hosted Storage and native lifecycle behavior remain to be verified.
+- UI verification passed: TypeScript, all 73 Node tests, and whitespace checks.
+  Native alert presentation and navigation have not yet been verified on-device.
 - Not yet done: apply migration 00015 manually in hosted Supabase before running
-  the new client; distinguish failed deletion from pending photo cleanup in the
-  UI; complete Android/iOS and hosted failure/recovery verification; merge the PR.
+  the new client; complete Android/iOS and hosted failure/recovery verification;
+  open and merge the PR after the required checks and review.
   No production change was performed. Issue #52 remains open.
 
 ### Issue #9 — account deletion (end-to-end test passed)
