@@ -5,7 +5,7 @@ import {
   NativeStackScreenProps,
 } from "@react-navigation/native-stack";
 import { Session } from "@supabase/supabase-js";
-import { Alert, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, AppState, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import {
@@ -34,6 +34,7 @@ import {
 } from "./src/lib/onboarding";
 import { syncPushTokenIfAuthorized } from "./src/lib/notifications";
 import { registerPushDevice } from "./src/lib/pushRegistration";
+import { resumePlantPhotoCleanup } from "./src/lib/plants";
 import { log } from "./src/lib/logger";
 import { colors } from "./src/lib/theme";
 import { BreathingMark } from "./src/components/BreathingMark";
@@ -185,6 +186,28 @@ export default function App() {
     registerPushDevice(session.user.id, syncPushTokenIfAuthorized).catch(() => {
       log.warn("push", "Could not register this device for reminders");
     });
+  }, [session?.user.id, recoveringPassword]);
+
+  // Resume durable photo cleanup after login/restart and on foreground return.
+  // Never block navigation on Storage availability.
+  useEffect(() => {
+    if (!session || recoveringPassword) return;
+    let active = true;
+    let running = false;
+    const resume = async () => {
+      if (!active || running) return;
+      running = true;
+      try {
+        await resumePlantPhotoCleanup(supabase, session.user.id);
+      } finally {
+        running = false;
+      }
+    };
+    void resume();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void resume();
+    });
+    return () => { active = false; subscription.remove(); };
   }, [session?.user.id, recoveringPassword]);
 
   // Native splash holds while fonts download.

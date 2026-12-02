@@ -1,9 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Plant, PlantEvent } from "../types";
+import type { Plant } from "../types";
 import { log } from "./logger";
 import { getHomeCoords } from "./location";
 import { fetchWeather } from "./weather";
-import { photoPathFromReference } from "./photos";
 
 type NewPlant = Pick<Plant, "user_id" | "name"> & Partial<Pick<Plant,
   "species" | "location" | "photo_url" | "watering_frequency_days" | "last_watered_at"
@@ -51,39 +50,68 @@ export async function saveInitialPlantPhoto(
 
 export async function deletePlant(
   supabase: SupabaseClient,
-  plant: Plant,
-  events: PlantEvent[]
-): Promise<void> {
-  const photoPaths = [
-    photoPathFromReference(plant.photo_url),
-    ...events.map((e) => photoPathFromReference(e.photo_url)),
-  ].filter((p): p is string => p !== null);
-  const uniquePaths = [...new Set(photoPaths)];
+  plant: Pick<Plant, "id" | "user_id">
+): Promise<{ photoCleanupPending: boolean }> {
+  await requireCurrentAccount(supabase, plant.user_id);
+  const { error } = await supabase.rpc("delete_plant", { p_plant_id: plant.id });
+  if (error) throw error;
+  // Only RPC errors mean deletion was not confirmed. Cleanup failure must not
+  // invite another deletion or depend on the now-deleted timeline references.
+  return { photoCleanupPending: await resumePlantPhotoCleanup(supabase, plant.user_id, plant.id) };
+}
 
-  // plant_events has no ON DELETE CASCADE in the original schema, so
-  // events must go first. journal_entries already cascade from plants.
-  const { error: eventsError } = await supabase
-    .from("plant_events")
-    .delete()
-    .eq("plant_id", plant.id);
-  if (eventsError) throw eventsError;
-
-  const { error: plantError } = await supabase
-    .from("plants")
-    .delete()
-    .eq("id", plant.id);
-  if (plantError) throw plantError;
-
-  if (uniquePaths.length === 0) return;
-
-  const { error: storageError } = await supabase.storage
-    .from("plant-photos")
-    .remove(uniquePaths);
-  if (storageError) {
-    log.warn(
-      "events",
-      "Photo cleanup failed after plant delete",
-      storageError.message
-    );
+async function requireCurrentAccount(supabase: SupabaseClient, userId: string): Promise<void> {
+  const { data, error } = await supabase.auth.getSession();
+  if (error || data.session?.user.id !== userId) {
+    throw new Error("Sign in to the same account to continue.");
   }
+}
+
+/** Returns true if cleanup remains pending or could not be confirmed.
+ * Queue rows are durable on the server, so a new app session can resume them.
+ * Storage remove is repeatable, including when a previous response was lost.
+ */
+export async function resumePlantPhotoCleanup(
+  supabase: SupabaseClient,
+  userId: string,
+  plantId?: string
+): Promise<boolean> {
+  try {
+    // Bound each pass; a large backlog can continue on the next foreground/login.
+    for (let batch = 0; batch < 10; batch++) {
+      await requireCurrentAccount(supabase, userId);
+      let query = supabase.from("plant_photo_cleanup")
+        .select("plant_id, object_path").eq("user_id", userId);
+      if (plantId) query = query.eq("plant_id", plantId);
+      const { data, error } = await query.order("plant_id").order("object_path").limit(100);
+      if (error) throw error;
+      if (!data) throw new Error("Cleanup could not be read");
+      if (data.length === 0) return false;
+      if (data.some((row) => typeof row.plant_id !== "string" ||
+        typeof row.object_path !== "string" ||
+        !row.object_path.startsWith(`${userId}/`) ||
+        !/^[^/]+\/[^/%?#]+$/.test(row.object_path) ||
+        [".", ".."].includes(row.object_path.split("/")[1]))) {
+        throw new Error("Invalid cleanup references");
+      }
+
+      await requireCurrentAccount(supabase, userId);
+      const paths = [...new Set(data.map((row) => row.object_path as string))];
+      const { error: storageError } = await supabase.storage.from("plant-photos").remove(paths);
+      if (storageError) throw storageError;
+
+      // Acknowledge exact rows only after Storage confirms success. Any failure
+      // leaves remaining rows available; already-removed objects are safe to retry.
+      for (const row of data) {
+        await requireCurrentAccount(supabase, userId);
+        const { error: ackError } = await supabase.from("plant_photo_cleanup")
+          .delete().eq("user_id", userId).eq("plant_id", row.plant_id)
+          .eq("object_path", row.object_path);
+        if (ackError) throw ackError;
+      }
+    }
+  } catch {
+    log.warn("events", "Photo cleanup remains pending");
+  }
+  return true;
 }

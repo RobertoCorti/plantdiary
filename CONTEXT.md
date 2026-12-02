@@ -3,11 +3,12 @@
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
 ## Last session: 2026-12-02
 
-### Issue #52 — recoverable plant deletion (database slice approved; not deployed)
+### Issue #52 — recoverable plant deletion (client approved; not deployed)
 - The active objective is Issue #52. GitHub Issue #9 was checked and is already
   closed; its authentication/account-deletion implementation merged in PR #59.
-- Branch: `issue/52-recoverable-plant-deletion`. Roberto approved the database
-  implementation and SQL test results; commit-message approval remains pending.
+- Branch: `issue/52-recoverable-plant-deletion`. Database migration and SQL tests
+  are committed and pushed as `15ad451`. Roberto approved the client implementation
+  and test results; the client commit and this handoff update are pending.
 - New manual migration `00015_recoverable_plant_deletion.sql` adds the
   `plant_photo_cleanup` queue and authenticated `delete_plant(uuid)` RPC.
   The RPC checks ownership, locks the plant, preserves distinct canonical photo
@@ -17,19 +18,29 @@
 - Queue rows survive plant deletion and are readable/deletable only by their
   owner. Clients cannot insert queue rows directly. Unexpected or foreign photo
   paths reject deletion before references are lost. Migration 00006 already
-  supplies event cascades; the current client's separate event deletion is
-  redundant and remains to be replaced.
+  supplies event cascades; the client now uses the RPC instead of deleting events
+  and the plant separately.
 - Verification passed: `tests/plant-deletion.sql` on disposable PostgreSQL 16
   (rollback after forced failure, cascades, retries, ownership, queue permissions,
   invalid photo references, no-photo deletion, missing identity, anonymous denial),
   `npx tsc --noEmit`, and whitespace checks. The temporary container was removed.
-- Not yet done: apply the migration manually in hosted Supabase; connect the
-  client to the RPC; implement Storage removal, acknowledgement only after
-  success, and restart recovery; distinguish failed deletion from pending photo
-  cleanup in the UI; add client failure/retry tests and Android/iOS verification.
-  Storage failure behavior has not been tested by this database-only slice.
-- No production change or commit was performed. Issue #52 remains open. This
-  handoff update is awaiting Roberto's review before commit-message approval.
+- The client removes queued Storage objects and acknowledges exact queue rows
+  only after Storage success. Failed reads, removals, or acknowledgements leave
+  work recoverable. `deletePlant` returns `photoCleanupPending` separately from
+  RPC errors; the profile does not yet display this result.
+- `App.tsx` resumes cleanup after login/restart and on foreground return, without
+  blocking navigation. Cleanup checks the current account before each stage,
+  scopes queries to the owner, and processes bounded batches. Reconnection while
+  the app stays foregrounded does not itself trigger another pass.
+- Client verification passed: TypeScript, all 73 Node tests (including 12 new
+  deletion tests), and whitespace checks. Tests cover database/Storage errors,
+  lost responses, acknowledgement failure, recovery with a fresh module, account
+  changes, pagination, and foreign photo references. These use mocked services;
+  hosted Storage and native lifecycle behavior remain to be verified.
+- Not yet done: apply migration 00015 manually in hosted Supabase before running
+  the new client; distinguish failed deletion from pending photo cleanup in the
+  UI; complete Android/iOS and hosted failure/recovery verification; merge the PR.
+  No production change was performed. Issue #52 remains open.
 
 ### Issue #9 — account deletion (end-to-end test passed)
 - Roberto applied migration `00014_account_deletion_cascades.sql` and deployed

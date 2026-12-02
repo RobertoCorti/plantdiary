@@ -377,7 +377,7 @@ export default function PlantProfileScreen({
     if (!plant) return;
     setRemoving(true);
     try {
-      await deletePlant(supabase, plant, events);
+      await deletePlant(supabase, plant);
       navigation.goBack();
     } catch {
       Alert.alert("Error", "Could not remove the plant. Please try again.");
