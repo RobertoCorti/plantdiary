@@ -54,7 +54,7 @@
   cleanup batches. Additional local checks passed for six concurrent deletions,
   onboarding-link clearing, queue-insert rollback, account-deletion cascade, and
   five UI-handler outcomes. Native UI and hosted Storage were not exercised.
-- The first gap is corrected. Roberto authorized the documentation update and
+- The first gap is corrected and pushed as `09ee962`. Roberto authorized the documentation update and
   commit without additional review for this change. Migration 00015 is edited
   in place because it has not been applied remotely. Direct queue
   DELETE permission is removed in favor of the guarded acknowledgement RPC.
@@ -64,8 +64,26 @@
   invalid arguments, and repeated acknowledgements. Node regressions cover empty
   and partial Storage success, already-absent files, malformed acknowledgements,
   and lost acknowledgement responses. Storage metadata is a local SQL fixture.
-- Before deployment, still fix shared-photo protection, request timeouts, and
-  cleanup starvation in separate approved changes. Keep migration 00015 on hold.
+- Shared-photo protection is implemented and approved. Roberto authorized this
+  handoff update and commit without further review. Migration 00015 now adds a
+  restrictive authenticated DELETE policy on Storage objects: `plant-photos`
+  objects referenced by any plant or event cannot be removed, while the existing
+  folder-owner policy still applies. References hidden by RLS are also checked.
+- New plant/event photo references lock the Storage metadata row with KEY SHARE
+  and reject missing or foreign-account files. Existing unchanged references and
+  non-photo writes are unaffected. This coordinates new references with Storage
+  deletion locks; it reads/locks metadata without deleting Storage rows directly.
+- Verification passed: both `tests/plant-deletion.sql` and the new
+  `tests/shared-plant-photos.sql` on PostgreSQL 16, TypeScript, all 78 Node tests,
+  and whitespace checks. Tests cover profile/event references, deletion after
+  the last reference disappears, queue retention, other buckets/accounts,
+  missing/foreign references, name-only creation, and non-photo writes. Four
+  additional temporary concurrent probes passed: plant/event references each
+  winning or losing the race with a Storage-style object lock and DELETE.
+  Storage metadata/policies are local fixtures; hosted Storage behavior and its
+  lock sequence still require verification. The temporary container was removed.
+- Before deployment, still fix request timeouts and cleanup starvation in
+  separate approved changes. Keep migration 00015 on hold.
 - Then apply migration 00015 manually in hosted Supabase before running
   the new client; complete Android/iOS and hosted failure/recovery verification;
   open and merge the PR after the required checks and review.

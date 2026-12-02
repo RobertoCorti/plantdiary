@@ -26,6 +26,9 @@ alter table public.plant_events add foreign key (plant_id)
 grant select on public.plants, public.plant_events, public.journal_entries to authenticated;
 insert into auth.users values
  ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000002');
+insert into storage.objects values
+ ('plant-photos','00000000-0000-4000-8000-000000000001/a.jpg'),
+ ('plant-photos','00000000-0000-4000-8000-000000000002/private.jpg');
 insert into public.plants(id,user_id,name,photo_url) values
  ('10000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000001','Giorgio','00000000-0000-4000-8000-000000000001/a.jpg'),
  ('10000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000002','Other',null);
@@ -77,8 +80,11 @@ do $$ begin
  assert (select count(*)=1 from public.plant_photo_cleanup), 'foreign acknowledgement allowed';
 end; $$;
 reset role;
+-- Simulate a pre-existing malformed row, before the new reference guard existed.
+alter table public.plants disable trigger lock_plant_photo_before_reference;
 insert into public.plants(id,user_id,name,photo_url) values
  ('10000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000001','Invalid','00000000-0000-4000-8000-000000000002/private.jpg');
+alter table public.plants enable trigger lock_plant_photo_before_reference;
 set local role authenticated;
 do $$ begin
  begin
@@ -104,7 +110,6 @@ do $$ begin
 end; $$;
 -- An existing object, even hidden by Storage RLS, must keep its queue row.
 reset role;
-insert into storage.objects values ('plant-photos','00000000-0000-4000-8000-000000000001/a.jpg');
 set local role authenticated;
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',true);
 do $$ begin

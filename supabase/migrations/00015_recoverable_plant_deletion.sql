@@ -95,3 +95,59 @@ end;
 $$;
 revoke all on function public.acknowledge_plant_photo_cleanup(uuid, text) from public, anon;
 grant execute on function public.acknowledge_plant_photo_cleanup(uuid, text) to authenticated;
+
+-- A cleanup row is not permission to remove a file still used elsewhere.
+-- RESTRICTIVE combines with the existing owner-folder DELETE policy (00006).
+-- Definer access includes references hidden by table RLS; foreign paths reveal
+-- nothing. Volatile reads see references committed while Storage waited for locks.
+create function public.plant_photo_is_unused(p_object_path text)
+returns boolean
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  if auth.uid() is null or split_part(p_object_path, '/', 1) <> auth.uid()::text then
+    return false;
+  end if;
+  return not exists (select from public.plants where photo_url = p_object_path)
+    and not exists (select from public.plant_events where photo_url = p_object_path);
+end;
+$$;
+revoke all on function public.plant_photo_is_unused(text) from public, anon;
+grant execute on function public.plant_photo_is_unused(text) to authenticated;
+
+create policy "preserve referenced plant photos" on storage.objects
+  as restrictive for delete to authenticated
+  using (bucket_id <> 'plant-photos' or public.plant_photo_is_unused(name));
+
+-- Serialize a new/changed reference with Storage's object deletion lock. If
+-- reference creation wins, DELETE sees it; if deletion wins, reject the now-
+-- missing photo. These triggers only read/lock metadata, never mutate Storage.
+create function public.lock_plant_photo_reference()
+returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  if new.photo_url is null then return new; end if;
+  if tg_op = 'UPDATE' then
+    if new.photo_url is not distinct from old.photo_url then return new; end if;
+  end if;
+  if split_part(new.photo_url, '/', 1) <> new.user_id::text then
+    raise exception 'Photo must belong to this account.' using errcode = '22023';
+  end if;
+  perform 1 from storage.objects
+    where bucket_id = 'plant-photos' and name = new.photo_url
+    for key share;
+  if not found then
+    raise exception 'Photo is no longer available. Upload it again before saving.'
+      using errcode = '22023';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.lock_plant_photo_reference() from public, anon, authenticated;
+create trigger lock_plant_photo_before_reference
+  before insert or update of photo_url on public.plants
+  for each row execute function public.lock_plant_photo_reference();
+create trigger lock_event_photo_before_reference
+  before insert or update of photo_url on public.plant_events
+  for each row execute function public.lock_plant_photo_reference();
