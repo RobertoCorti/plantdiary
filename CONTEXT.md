@@ -64,7 +64,7 @@
   invalid arguments, and repeated acknowledgements. Node regressions cover empty
   and partial Storage success, already-absent files, malformed acknowledgements,
   and lost acknowledgement responses. Storage metadata is a local SQL fixture.
-- Shared-photo protection is implemented and approved. Roberto authorized this
+- Shared-photo protection is committed and pushed as `9215192`. Roberto authorized this
   handoff update and commit without further review. Migration 00015 now adds a
   restrictive authenticated DELETE policy on Storage objects: `plant-photos`
   objects referenced by any plant or event cannot be removed, while the existing
@@ -82,8 +82,29 @@
   winning or losing the race with a Storage-style object lock and DELETE.
   Storage metadata/policies are local fixtures; hosted Storage behavior and its
   lock sequence still require verification. The temporary container was removed.
-- Before deployment, still fix request timeouts and cleanup starvation in
-  separate approved changes. Keep migration 00015 on hold.
+- Request timeouts and cleanup starvation are corrected locally; Roberto
+  approved the implementation and authorized this handoff update. Commit and
+  documentation-result approval remain pending.
+- Deletion, session checks, queue reads, Storage removal, and acknowledgements
+  each have a 10-second client wait limit. This does not cancel remote work;
+  late results remain safe under the idempotent deletion/acknowledgement contract.
+  The timeout is per request, not a total time limit for the full cleanup pass.
+- Cleanup reads queue identities in ordered 100-row pages before acknowledging
+  any rows, then processes 100-row batches. Failed Storage batches are retained
+  while later batches proceed; failed/retained individual acknowledgements do
+  not stop later rows. The former ten-batch limit is removed. A final live-queue
+  check prevents reporting completion if new or concurrently skipped work exists.
+  Concurrent queue changes can defer work to the next pass. Queue identities
+  are held in memory for the pass; it is not a transactional database snapshot.
+- Verification passed: TypeScript, all 89 Node tests, and whitespace checks.
+  Eleven new regressions cover session/deletion/read/Storage/acknowledgement
+  timeouts with a virtual clock, late responses, timer cleanup, first-batch and
+  per-row failures, retained shared photos, 1,101 queued items, and new work
+  arriving after the initial read. Services are mocked; device and hosted
+  verification remain pending. No schema change was needed for these two fixes.
+- All four locally reproduced hardening gaps now have corrections. Keep migration
+  00015 on hold until the current diff is reviewed and committed and release
+  verification is planned; no hosted verification is inferred from local tests.
 - Then apply migration 00015 manually in hosted Supabase before running
   the new client; complete Android/iOS and hosted failure/recovery verification;
   open and merge the PR after the required checks and review.

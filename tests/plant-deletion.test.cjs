@@ -4,12 +4,12 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-function load() {
+function load(timers = { setTimeout, clearTimeout }) {
   const exports = {};
   const js = ts.transpileModule(fs.readFileSync('src/lib/plants.ts', 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  vm.runInNewContext(js, { exports, require(name) {
+  vm.runInNewContext(js, { exports, ...timers, require(name) {
     if (name === './logger') return { log: { warn() {} } };
     if (name === './location' || name === './weather') return {};
     throw new Error(`Unexpected dependency ${name}`);
@@ -52,19 +52,19 @@ function setup() {
     },
     from(table) {
       assert.equal(table, 'plant_photo_cleanup', 'client must not directly delete plant/history');
-      let limit = Infinity;
+      let first = 0; let last = Infinity;
       const filters = [];
       const query = {
         select() { return query; },
         eq(key, value) { filters.push([key, value]); return query; },
-        order() { return query; }, limit(value) { limit = value; return query; },
+        order() { return query; }, range(start, end) { first = start; last = end; return query; },
         then(resolve, reject) {
           return Promise.resolve().then(() => {
             assert(filters.some(([key, value]) => key === 'user_id' && value === 'owner'));
             const matches = (row) => row.user_id === s.user && filters.every(([key, value]) => row[key] === value);
             s.calls.push('read');
             if (s.readError) throw new Error('read failed');
-            const rows = s.queue.filter(matches).slice(0, limit).map(row => ({ ...row }));
+            const rows = s.queue.filter(matches).sort((a,b) => a.plant_id.localeCompare(b.plant_id) || a.object_path.localeCompare(b.object_path)).slice(first, last + 1).map(row => ({ ...row }));
             if (s.switchAfterRead) s.user = 'other';
             return { data: rows, error: null };
           }).then(resolve, reject);
@@ -205,4 +205,123 @@ test('lost acknowledgement response converges on a fresh recovery pass', async (
   assert.equal(s.queue.length, 0);
   s.lostAckResponse = false;
   assert.equal(await load().resumePlantPhotoCleanup(s.db, 'owner'), false);
+});
+
+function queueRows(s, count) {
+  s.queue = Array.from({ length: count }, (_, i) => ({
+    user_id: 'owner', plant_id: 'plant', object_path: `owner/${String(i).padStart(4, '0')}.jpg`,
+  }));
+  s.objects = new Set(s.queue.map(row => row.object_path));
+}
+
+// A virtual clock fires only the timeout of a deliberately stalled request.
+function virtualTimers() {
+  const callbacks = new Map(); let next = 0;
+  return {
+    setTimeout(callback, ms) { assert.equal(ms, 10_000); callbacks.set(++next, callback); return next; },
+    clearTimeout(id) { callbacks.delete(id); },
+    fire() { const callback = [...callbacks.values()][0]; assert(callback); callback(); },
+    get size() { return callbacks.size; },
+  };
+}
+
+for (const failure of ['storage', 'ack', 'retained']) {
+  test(`${failure} failure at the start does not starve later rows or pages`, async () => {
+    const s = setup(); queueRows(s, 205);
+    if (failure === 'storage') {
+      const from = s.db.storage.from;
+      s.db.storage.from = bucket => {
+        const api = from(bucket);
+        return { remove: paths => paths.includes('owner/0000.jpg')
+          ? Promise.resolve({ error: new Error('one batch failed') }) : api.remove(paths) };
+      };
+    } else if (failure === 'ack') {
+      const rpc = s.db.rpc;
+      s.db.rpc = (name, args) => args.p_object_path === 'owner/0000.jpg'
+        ? Promise.resolve({ error: new Error('one acknowledgement failed') }) : rpc(name, args);
+    } else s.retainedPaths.add('owner/0000.jpg');
+    assert.equal(await load().resumePlantPhotoCleanup(s.db, 'owner'), true);
+    assert.equal(s.queue.length, failure === 'storage' ? 100 : 1);
+    assert(!s.queue.some(row => row.object_path === 'owner/0204.jpg'));
+  });
+}
+
+test('more than ten failing pages do not starve the final page', async () => {
+  const s = setup(); queueRows(s, 1101);
+  for (let i = 0; i < 1100; i++) s.retainedPaths.add(s.queue[i].object_path);
+  assert.equal(await load().resumePlantPhotoCleanup(s.db, 'owner'), true);
+  assert.equal(s.queue.length, 1100);
+  assert(!s.queue.some(row => row.object_path === 'owner/1100.jpg'));
+});
+
+for (const stage of ['session', 'delete', 'read', 'storage', 'ack']) {
+  test(`${stage} timeout settles safely and clears its timer`, async () => {
+    const s = setup();
+    const timers = virtualTimers();
+    let entered;
+    const reached = new Promise(resolve => { entered = resolve; });
+    let finish;
+    const stalled = () => { entered(); return new Promise(resolve => { finish = resolve; }); };
+    const rpc = s.db.rpc;
+    if (stage === 'session') s.db.auth.getSession = stalled;
+    if (stage === 'delete' || stage === 'ack') s.db.rpc = (name, args) =>
+      name === (stage === 'delete' ? 'delete_plant' : 'acknowledge_plant_photo_cleanup') ? stalled() : rpc(name,args);
+    if (stage === 'read') s.db.from = () => {
+      const query = { select() { return query; }, eq() { return query; }, order() { return query; },
+        range() { return stalled(); } };
+      return query;
+    };
+    if (stage === 'storage') s.db.storage.from = () => ({ remove: stalled });
+    const api = load(timers);
+    const result = api.deletePlant(s.db, plant).then(value => ({ value }), error => ({ error }));
+    await reached;
+    timers.fire();
+    const outcome = await result;
+    if (stage === 'session' || stage === 'delete') assert.match(outcome.error.message, /timed out/);
+    else {
+      assert.equal(outcome.value.photoCleanupPending, true);
+      assert.equal(s.queue.length, 1);
+    }
+    assert.equal(timers.size, 0);
+    finish({ data: true, error: null }); // Late response must not start more acknowledgement work.
+    await new Promise(resolve => setImmediate(resolve));
+    if (stage !== 'session' && stage !== 'delete') assert.equal(s.queue.length, 1);
+  });
+}
+
+test('stalled first Storage batch times out while the final page is processed', async () => {
+  const s = setup(); queueRows(s, 101);
+  const timers = virtualTimers();
+  let entered; const reached = new Promise(resolve => { entered = resolve; });
+  const from = s.db.storage.from;
+  s.db.storage.from = bucket => {
+    const api = from(bucket);
+    return { remove: paths => {
+      if (paths.includes('owner/0000.jpg')) { entered(); return new Promise(() => {}); }
+      return api.remove(paths);
+    } };
+  };
+  const work = load(timers).resumePlantPhotoCleanup(s.db, 'owner');
+  await reached; timers.fire();
+  assert.equal(await work, true);
+  assert.equal(s.queue.length, 100);
+  assert(!s.queue.some(row => row.object_path === 'owner/0100.jpg'));
+  assert.equal(timers.size, 0);
+});
+
+
+test('new work arriving after the initial read keeps cleanup pending', async () => {
+  const s = setup();
+  const rpc = s.db.rpc;
+  let added = false;
+  s.db.rpc = async (name, args) => {
+    const result = await rpc(name, args);
+    if (name === 'acknowledge_plant_photo_cleanup' && !added) {
+      added = true;
+      s.queue.push({ user_id: 'owner', plant_id: 'plant', object_path: 'owner/new.jpg' });
+    }
+    return result;
+  };
+  assert.equal((await load().deletePlant(s.db, plant)).photoCleanupPending, true);
+  assert.equal(s.queue.length, 1);
 });
