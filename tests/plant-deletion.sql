@@ -1,0 +1,111 @@
+-- Disposable PostgreSQL only: psql -v ON_ERROR_STOP=1 -f tests/plant-deletion.sql
+\set ON_ERROR_STOP on
+begin;
+create role authenticated;
+create role anon;
+create schema auth;
+create table auth.users (id uuid primary key);
+create function auth.uid() returns uuid language sql stable as $$
+  select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+$$;
+grant usage on schema auth, public to authenticated, anon;
+\ir ../supabase/migrations/00001_initial_schema.sql
+\ir ../supabase/migrations/00005_journal_entries.sql
+-- Same FK as 00006; its Storage policy needs the hosted Storage schema.
+alter table public.plant_events drop constraint plant_events_plant_id_fkey;
+alter table public.plant_events add foreign key (plant_id)
+  references public.plants(id) on delete cascade;
+\ir ../supabase/migrations/00015_recoverable_plant_deletion.sql
+grant select on public.plants, public.plant_events, public.journal_entries to authenticated;
+insert into auth.users values
+ ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000002');
+insert into public.plants(id,user_id,name,photo_url) values
+ ('10000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000001','Giorgio','00000000-0000-4000-8000-000000000001/a.jpg'),
+ ('10000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000002','Other',null);
+insert into public.plant_events(plant_id,user_id,event_type,photo_url)
+ select id,user_id,'photo',photo_url from public.plants;
+insert into public.journal_entries(plant_id,user_id,period,narrative)
+ select id,user_id,'2026-12','Test' from public.plants;
+create function public.reject_test_delete() returns trigger language plpgsql as $$
+begin raise exception 'forced failure' using errcode = '23514'; end; $$;
+create trigger reject_delete before delete on public.plants
+ for each row execute function public.reject_test_delete();
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',true);
+do $$ begin
+ begin
+  perform public.delete_plant('10000000-0000-4000-8000-000000000001');
+  raise exception 'Expected failure';
+ exception when check_violation then null; end;
+ assert (select count(*)=1 from public.plants), 'plant lost';
+ assert (select count(*)=1 from public.plant_events), 'history lost';
+ assert not exists(select from public.plant_photo_cleanup), 'queue survived rollback';
+end; $$;
+reset role;
+drop trigger reject_delete on public.plants;
+set local role authenticated;
+select public.delete_plant('10000000-0000-4000-8000-000000000001');
+select public.delete_plant('10000000-0000-4000-8000-000000000001');
+select public.delete_plant('10000000-0000-4000-8000-000000000002');
+do $$ begin
+ assert not exists(select from public.plants), 'plant remains';
+ assert not exists(select from public.plant_events), 'events remain';
+ assert not exists(select from public.journal_entries), 'journal remains';
+ assert (select count(*)=1 from public.plant_photo_cleanup), 'missing or duplicate cleanup';
+ begin
+  insert into public.plant_photo_cleanup values
+   (auth.uid(),'10000000-0000-4000-8000-000000000001',auth.uid()::text || '/forged.jpg',now());
+  raise exception 'Direct queue write allowed';
+ exception when insufficient_privilege then null; end;
+end; $$;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000002',true);
+do $$ begin
+ assert (select count(*)=1 from public.plants), 'foreign plant deleted';
+ assert not exists(select from public.plant_photo_cleanup), 'foreign queue exposed';
+end; $$;
+delete from public.plant_photo_cleanup;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',true);
+do $$ begin
+ assert (select count(*)=1 from public.plant_photo_cleanup), 'foreign acknowledgement allowed';
+end; $$;
+reset role;
+insert into public.plants(id,user_id,name,photo_url) values
+ ('10000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000001','Invalid','00000000-0000-4000-8000-000000000002/private.jpg');
+set local role authenticated;
+do $$ begin
+ begin
+  perform public.delete_plant('10000000-0000-4000-8000-000000000003');
+  raise exception 'Foreign photo accepted';
+ exception when invalid_parameter_value then null; end;
+ assert exists(select from public.plants), 'invalid photo lost its reference';
+ begin
+  perform public.delete_plant(null);
+  raise exception 'Null ID accepted';
+ exception when invalid_parameter_value then null; end;
+end; $$;
+reset role;
+update public.plants set photo_url=null where id='10000000-0000-4000-8000-000000000003';
+set local role authenticated;
+select public.delete_plant('10000000-0000-4000-8000-000000000003');
+select set_config('request.jwt.claim.sub','',true);
+do $$ begin
+ begin
+  perform public.delete_plant('10000000-0000-4000-8000-000000000002');
+  raise exception 'Missing identity accepted';
+ exception when insufficient_privilege then null; end;
+end; $$;
+-- Acknowledge only after Storage success; later retries cannot recreate work.
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',true);
+delete from public.plant_photo_cleanup;
+select public.delete_plant('10000000-0000-4000-8000-000000000001');
+do $$ begin
+ assert not exists(select from public.plant_photo_cleanup), 'retry recreated cleanup';
+end; $$;
+set local role anon;
+do $$ begin
+ begin
+  perform public.delete_plant('10000000-0000-4000-8000-000000000002');
+  raise exception 'Anonymous execution allowed';
+ exception when insufficient_privilege then null; end;
+end; $$;
+rollback;

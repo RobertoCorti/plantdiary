@@ -1,7 +1,35 @@
 # PlantDiary — Context for AI Coding Agents
 
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
-## Last session: 2026-11-30
+## Last session: 2026-12-02
+
+### Issue #52 — recoverable plant deletion (database slice approved; not deployed)
+- The active objective is Issue #52. GitHub Issue #9 was checked and is already
+  closed; its authentication/account-deletion implementation merged in PR #59.
+- Branch: `issue/52-recoverable-plant-deletion`. Roberto approved the database
+  implementation and SQL test results; commit-message approval remains pending.
+- New manual migration `00015_recoverable_plant_deletion.sql` adds the
+  `plant_photo_cleanup` queue and authenticated `delete_plant(uuid)` RPC.
+  The RPC checks ownership, locks the plant, preserves distinct canonical photo
+  paths, and deletes the plant in one transaction. Existing foreign keys cascade
+  events and journal entries. Missing/foreign plant IDs are indistinguishable
+  no-ops, so retries do not duplicate or recreate acknowledged cleanup work.
+- Queue rows survive plant deletion and are readable/deletable only by their
+  owner. Clients cannot insert queue rows directly. Unexpected or foreign photo
+  paths reject deletion before references are lost. Migration 00006 already
+  supplies event cascades; the current client's separate event deletion is
+  redundant and remains to be replaced.
+- Verification passed: `tests/plant-deletion.sql` on disposable PostgreSQL 16
+  (rollback after forced failure, cascades, retries, ownership, queue permissions,
+  invalid photo references, no-photo deletion, missing identity, anonymous denial),
+  `npx tsc --noEmit`, and whitespace checks. The temporary container was removed.
+- Not yet done: apply the migration manually in hosted Supabase; connect the
+  client to the RPC; implement Storage removal, acknowledgement only after
+  success, and restart recovery; distinguish failed deletion from pending photo
+  cleanup in the UI; add client failure/retry tests and Android/iOS verification.
+  Storage failure behavior has not been tested by this database-only slice.
+- No production change or commit was performed. Issue #52 remains open. This
+  handoff update is awaiting Roberto's review before commit-message approval.
 
 ### Issue #9 — account deletion (end-to-end test passed)
 - Roberto applied migration `00014_account_deletion_cascades.sql` and deployed
