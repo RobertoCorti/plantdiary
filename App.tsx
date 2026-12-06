@@ -36,6 +36,7 @@ import { syncPushTokenIfAuthorized } from "./src/lib/notifications";
 import { registerPushDevice } from "./src/lib/pushRegistration";
 import { resumeAllPlantPhotoCleanup } from "./src/lib/plants";
 import { onInitialPhotoDiscard } from "./src/lib/initialPlantPhoto";
+import { onPhotoCheckInDiscard } from "./src/lib/photoCheckIn";
 import { log } from "./src/lib/logger";
 import { colors } from "./src/lib/theme";
 import { BreathingMark } from "./src/components/BreathingMark";
@@ -221,9 +222,11 @@ export default function App() {
         }
       }
     };
-    const unsubscribeDiscard = onInitialPhotoDiscard((ownerId) => {
+    const resumeForOwner = (ownerId: string) => {
       if (ownerId === userId) void resume();
-    });
+    };
+    const unsubscribeInitialDiscard = onInitialPhotoDiscard(resumeForOwner);
+    const unsubscribeCheckInDiscard = onPhotoCheckInDiscard(resumeForOwner);
     void resume();
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") void resume();
@@ -233,7 +236,8 @@ export default function App() {
       active = false;
       clearTimeout(retry);
       subscription.remove();
-      unsubscribeDiscard();
+      unsubscribeInitialDiscard();
+      unsubscribeCheckInDiscard();
       if (Platform.OS === "web") window.removeEventListener("online", resume);
     };
   }, [session?.user.id, recoveringPassword]);

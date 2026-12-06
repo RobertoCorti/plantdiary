@@ -111,4 +111,102 @@ do $$ begin
   assert not has_function_privilege('public.reserve_initial_plant_photo(text)', 'EXECUTE');
   assert not has_function_privilege('public.discard_initial_plant_photo(text)', 'EXECUTE');
 end; $$;
+
+-- Upgrade the existing data and policies before exercising check-in paths.
+reset role;
+\ir ../supabase/migrations/00018_record_photo_check_in.sql
+\ir ../supabase/migrations/00019_recoverable_plant_photo_uploads.sql
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
+do $$
+declare
+  target_plant uuid := '20000000-0000-4000-8000-000000000001';
+  discarded_id uuid := gen_random_uuid();
+  saved_id uuid := gen_random_uuid();
+  late_id uuid := gen_random_uuid();
+  discarded text := auth.uid()::text || '/check-in-' || discarded_id || '.jpg';
+  attached text := auth.uid()::text || '/check-in-' || saved_id || '.jpg';
+  late text := auth.uid()::text || '/check-in-' || late_id || '.jpg';
+  old_discard text := auth.uid()::text || '/initial-10000000-0000-4000-8000-000000000002.jpg';
+  old_attached text := auth.uid()::text || '/initial-10000000-0000-4000-8000-000000000003.jpg';
+  new_initial text := auth.uid()::text || '/initial-' || gen_random_uuid() || '.jpg';
+  captured_at timestamptz := '2026-12-06T09:00:00Z';
+  analysis text := '{"status":"healthy","observations":"New leaf"}';
+begin
+  assert public.discard_initial_plant_photo(old_discard);
+  assert not public.discard_initial_plant_photo(old_attached);
+  perform public.reserve_initial_plant_photo(old_attached);
+  perform public.reserve_initial_plant_photo(new_initial);
+  insert into storage.objects values ('plant-photos', new_initial);
+  assert public.discard_initial_plant_photo(new_initial);
+
+  begin
+    insert into storage.objects values ('plant-photos', discarded);
+    raise exception 'Unreserved check-in upload was accepted';
+  exception when invalid_parameter_value then null;
+  end;
+  perform public.reserve_plant_photo(discarded);
+  perform public.reserve_plant_photo(discarded);
+  insert into storage.objects values ('plant-photos', discarded);
+  assert public.discard_plant_photo(discarded);
+  assert public.discard_plant_photo(discarded);
+  assert (select count(*) = 1 from public.plant_photo_cleanup
+    where object_path = discarded and plant_id = discarded_id);
+  begin
+    perform public.record_photo_check_in(discarded_id, target_plant, captured_at, discarded, analysis);
+    raise exception 'A discarded check-in was saved before cleanup';
+  exception when invalid_parameter_value then null;
+  end;
+  assert not exists (select from public.plant_events where id = discarded_id);
+  delete from storage.objects where name = discarded;
+  assert public.acknowledge_plant_photo_cleanup(discarded_id, discarded);
+
+  perform public.reserve_plant_photo(attached);
+  insert into storage.objects values ('plant-photos', attached);
+  perform public.record_photo_check_in(saved_id, target_plant, captured_at, attached, analysis);
+  assert not public.discard_plant_photo(attached);
+  assert not exists (select from public.plant_photo_cleanup where object_path = attached);
+  delete from storage.objects where name = attached;
+  assert exists (select from storage.objects where name = attached);
+
+  perform public.reserve_plant_photo(late);
+  assert public.discard_plant_photo(late);
+  assert public.acknowledge_plant_photo_cleanup(late_id, late);
+  begin
+    insert into storage.objects values ('plant-photos', late);
+    raise exception 'A late check-in upload was accepted after cleanup';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.reserve_plant_photo(late);
+    raise exception 'A discarded check-in path was reserved again';
+  exception when invalid_parameter_value then null;
+  end;
+  insert into storage.objects values ('other-bucket', late);
+  assert not public.discard_plant_photo(auth.uid()::text || '/legacy.jpg');
+  assert not has_table_privilege('public.plant_photo_uploads', 'SELECT');
+  assert not has_table_privilege('public.plant_photo_uploads', 'UPDATE');
+  raise notice 'PASS: check-in upload, both save/discard orders, late upload and first-photo compatibility';
+end;
+$$;
+
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000002', true);
+do $$
+declare
+  foreign_path text := '00000000-0000-4000-8000-000000000001/check-in-10000000-0000-4000-8000-000000000001.jpg';
+begin
+  assert not public.discard_plant_photo(foreign_path);
+  begin
+    perform public.reserve_plant_photo(foreign_path);
+    raise exception 'Another account reserved a check-in path';
+  exception when invalid_parameter_value then null;
+  end;
+end;
+$$;
+
+set local role anon;
+do $$ begin
+  assert not has_function_privilege('public.reserve_plant_photo(text)', 'EXECUTE');
+  assert not has_function_privilege('public.discard_plant_photo(text)', 'EXECUTE');
+end; $$;
 rollback;

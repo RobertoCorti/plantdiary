@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,6 +12,7 @@ import {
   View,
 } from "react-native";
 import * as ImagePicker from "expo-image-picker";
+import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { Session } from "@supabase/supabase-js";
@@ -23,6 +25,11 @@ import {
   logWatering,
 } from "../lib/events";
 import { deletePlant } from "../lib/plants";
+import {
+  discardPendingPhotoCheckIn,
+  hasPendingPhotoCheckIn,
+  savePhotoCheckIn,
+} from "../lib/photoCheckIn";
 import { proposeFrequency } from "../lib/learning";
 import {
   colors,
@@ -52,6 +59,8 @@ type Props = {
 };
 
 type AnalysisStatus = AIPhotoAnalysisResult["status"];
+
+const photoContentFade = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
 
 const ANALYSIS_TONE: Record<
   AnalysisStatus,
@@ -192,7 +201,12 @@ export default function PlantProfileScreen({
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const photoCheckInRef = useRef(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const [photoPending, setPhotoPending] = useState(false);
+  const [discardingPhoto, setDiscardingPhoto] = useState(false);
+  const [photoTimelineStale, setPhotoTimelineStale] = useState(false);
+  const [refreshingPhotoTimeline, setRefreshingPhotoTimeline] = useState(false);
   const [analysisResult, setAnalysisResult] =
     useState<AIPhotoAnalysisResult | null>(null);
   const [showAnalysisModal, setShowAnalysisModal] = useState(false);
@@ -217,6 +231,7 @@ export default function PlantProfileScreen({
         setProposal(prop);
       }
       setEvents(eventsResult);
+      setPhotoTimelineStale(false);
     } catch {
       Alert.alert("Error", "Could not load plant data. Please go back and try again.");
     } finally {
@@ -227,6 +242,17 @@ export default function PlantProfileScreen({
   useEffect(() => {
     if (isFocused) fetchData();
   }, [isFocused, fetchData]);
+
+  useEffect(() => {
+    if (!isFocused) return;
+    let active = true;
+    hasPendingPhotoCheckIn(session.user.id, plantId)
+      .then((pending) => {
+        if (active && !photoCheckInRef.current) setPhotoPending(pending);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [isFocused, plantId, session.user.id]);
 
   const careStats = useMemo(() => {
     const wateredEvents = events.filter((e) => e.event_type === "watered");
@@ -397,95 +423,98 @@ export default function PlantProfileScreen({
     }
   }
 
-  async function handlePhotoCheckIn() {
-    const pickerResult = await ImagePicker.launchCameraAsync({
-      mediaTypes: ["images"],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.7,
-    });
-
-    if (pickerResult.canceled || !pickerResult.assets[0]) return;
-
-    const uri = pickerResult.assets[0].uri;
-    setAnalyzing(true);
-
+  async function refreshPhotoTimeline() {
+    setRefreshingPhotoTimeline(true);
     try {
-      const fileExt = uri.split(".").pop() ?? "jpg";
-      const objectPath = `${session.user.id}/${Date.now()}.${fileExt}`;
-      const contentType = `image/${fileExt === "jpg" ? "jpeg" : fileExt}`;
-      const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL!;
+      setEvents(await fetchPlantEvents(supabase, plantId));
+      setPhotoTimelineStale(false);
+    } catch {
+      setPhotoTimelineStale(true);
+    } finally {
+      setRefreshingPhotoTimeline(false);
+    }
+  }
 
-      const formData = new FormData();
-      formData.append("file", {
-        uri,
-        name: objectPath.split("/").pop(),
-        type: contentType,
-      } as unknown as Blob);
+  async function handleDiscardPhotoCheckIn() {
+    if (photoCheckInRef.current) return;
+    photoCheckInRef.current = true;
+    setDiscardingPhoto(true);
+    try {
+      await discardPendingPhotoCheckIn(session.user.id, plantId);
+      setPhotoPending(false);
+      Alert.alert(
+        "Photo discard requested",
+        "PlantDiary will finish cleanup when connected. If the check-in was already saved, it stays in your timeline."
+      );
+    } catch {
+      Alert.alert("Could not request photo discard", "Your draft is still available. Please try again.");
+    } finally {
+      photoCheckInRef.current = false;
+      setDiscardingPhoto(false);
+    }
+  }
 
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open(
-          "POST",
-          `${supabaseUrl}/storage/v1/object/plant-photos/${objectPath}`
-        );
-        xhr.setRequestHeader("Authorization", `Bearer ${session.access_token}`);
-        xhr.setRequestHeader("apikey", process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!);
-        xhr.setRequestHeader("x-upsert", "false");
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) resolve();
-          else reject(new Error(`Upload failed: ${xhr.responseText}`));
+  function confirmDiscardPhotoCheckIn() {
+    Alert.alert("Discard this check-in?", "PlantDiary will remove the pending photo.", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Discard", style: "destructive", onPress: handleDiscardPhotoCheckIn },
+    ]);
+  }
+
+  async function handlePhotoCheckIn() {
+    if (!plant || photoCheckInRef.current || refreshingPhotoTimeline) return;
+    if (Platform.OS === "web") {
+      Alert.alert("Photo check-in", "Open PlantDiary on iOS or Android to take a check-in photo.");
+      return;
+    }
+
+    photoCheckInRef.current = true;
+    const userId = session.user.id;
+    try {
+      let input;
+      if (!await hasPendingPhotoCheckIn(userId, plantId)) {
+        const pickerResult = await ImagePicker.launchCameraAsync({
+          mediaTypes: ["images"],
+          allowsEditing: true,
+          aspect: [1, 1],
+          quality: 0.7,
+        });
+        if (pickerResult.canceled || !pickerResult.assets[0]) return;
+
+        input = {
+          uri: pickerResult.assets[0].uri,
+          capturedAt: new Date().toISOString(),
+          plant: { name: plant.name, species: plant.species },
+          previous_events: events.slice(0, 5).map((event) => ({
+            event_type: event.event_type,
+            created_at: event.created_at,
+            notes: event.notes,
+            ai_analysis: event.ai_analysis,
+          })),
         };
-        xhr.onerror = () => reject(new Error("Upload network error"));
-        xhr.send(formData);
-      });
-
-      const recentEvents = events.slice(0, 5).map((e) => ({
-        event_type: e.event_type,
-        created_at: e.created_at,
-        notes: e.notes,
-        ai_analysis: e.ai_analysis,
-      }));
-
-      const fnResp = await fetch(`${supabaseUrl}/functions/v1/analyze-plant`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          photo_path: objectPath,
-          plant: { species: plant?.species, name: plant?.name },
-          previous_events: recentEvents,
-        }),
-      });
-
-      if (!fnResp.ok) {
-        const errText = await fnResp.text();
-        throw new Error(`Analysis failed (${fnResp.status}): ${errText}`);
       }
 
-      const analysis = (await fnResp.json()) as AIPhotoAnalysisResult;
+      setAnalyzing(true);
+      const { event, analysis } = await savePhotoCheckIn(supabase, userId, plantId, input);
+      setPhotoPending(false);
+      // Show the confirmed event even when the subsequent timeline read fails.
+      setEvents((current) => [...current.filter((item) => item.id !== event.id), event]
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)));
       setAnalysisResult(analysis);
       setShowAnalysisModal(true);
-
-      await logEvent(
-        supabase,
-        plantId,
-        session.user.id,
-        "photo",
-        undefined,
-        objectPath,
-        JSON.stringify(analysis)
+      setAnalyzing(false);
+      await refreshPhotoTimeline();
+    } catch (error) {
+      const pending = await hasPendingPhotoCheckIn(userId, plantId).catch(() => false);
+      setPhotoPending(pending);
+      Alert.alert(
+        "Could not confirm photo check-in",
+        pending
+          ? "Your photo is still on this device. Tap Resume check-in to try again."
+          : error instanceof Error ? error.message : "Please try again."
       );
-
-      const updated = await fetchPlantEvents(supabase, plantId);
-      setEvents(updated);
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Something went wrong";
-      Alert.alert("Photo Check-In Failed", message);
     } finally {
+      photoCheckInRef.current = false;
       setAnalyzing(false);
     }
   }
@@ -529,7 +558,7 @@ export default function PlantProfileScreen({
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={[styles.scroll, photoPending && styles.scrollWithPendingPhoto]}
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.infoSection}>
@@ -671,6 +700,24 @@ export default function PlantProfileScreen({
           <EyebrowLabel>Timeline</EyebrowLabel>
         </View>
 
+        {photoTimelineStale && (
+          <Animated.View entering={photoContentFade} style={styles.photoTimelineNotice}>
+            <Text style={styles.photoTimelineNoticeText}>
+              Photo check-in saved. The timeline could not refresh.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              disabled={refreshingPhotoTimeline}
+              onPress={refreshPhotoTimeline}
+              style={[styles.secondaryButton, styles.photoTimelineButton]}
+            >
+              <Text style={styles.secondaryButtonText}>
+                {refreshingPhotoTimeline ? "Refreshing…" : "Refresh timeline"}
+              </Text>
+            </Pressable>
+          </Animated.View>
+        )}
+
         {events.length === 0 ? (
           <Text style={styles.emptyTimeline}>
             No events yet. Tap + Log event below to start.
@@ -708,26 +755,52 @@ export default function PlantProfileScreen({
       </ScrollView>
 
       <View style={styles.bottomBar}>
-        <Pressable style={styles.secondaryBottom} onPress={handlePhotoCheckIn}>
-          <Text style={styles.secondaryBottomText}>Photo check-in</Text>
-        </Pressable>
-        <Pressable
-          style={styles.primaryBottom}
-          onPress={() => setShowLogModal(true)}
-        >
-          <Text style={styles.primaryBottomText}>+ Log event</Text>
-        </Pressable>
+        {photoPending && (
+          <Pressable
+            accessibilityRole="button"
+            disabled={discardingPhoto}
+            onPress={confirmDiscardPhotoCheckIn}
+            style={[styles.secondaryButton, styles.discardPhotoButton]}
+          >
+            <Text style={styles.removeButtonText}>
+              {discardingPhoto ? "Discarding…" : "Discard pending check-in"}
+            </Text>
+          </Pressable>
+        )}
+
+        <View style={styles.bottomActions}>
+          <Pressable
+            style={({ pressed }) => [styles.secondaryBottom, pressed && styles.photoCheckInPressed]}
+            accessibilityRole="button"
+            disabled={refreshingPhotoTimeline || discardingPhoto}
+            onPress={handlePhotoCheckIn}
+          >
+            {photoPending ? (
+              <Animated.Text entering={photoContentFade} style={styles.secondaryBottomText}>
+                Resume check-in
+              </Animated.Text>
+            ) : (
+              <Text style={styles.secondaryBottomText}>Photo check-in</Text>
+            )}
+          </Pressable>
+          <Pressable
+            style={styles.primaryBottom}
+            onPress={() => setShowLogModal(true)}
+          >
+            <Text style={styles.primaryBottomText}>+ Log event</Text>
+          </Pressable>
+        </View>
       </View>
 
       <Modal
         visible={showAnalysisModal}
         transparent
-        animationType="slide"
+        animationType="none"
         onRequestClose={() => setShowAnalysisModal(false)}
       >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, styles.analysisModalContent]}>
-            {analysisResult && (
+            {showAnalysisModal && analysisResult && (
               <>
                 <View style={styles.analysisModalHeader}>
                   <Text style={styles.modalTitle}>Photo analysis</Text>
@@ -741,7 +814,8 @@ export default function PlantProfileScreen({
                     <Text style={styles.modalCloseButtonText}>×</Text>
                   </Pressable>
                 </View>
-                <ScrollView
+                <Animated.ScrollView
+                  entering={photoContentFade}
                   style={styles.analysisModalScroll}
                   showsVerticalScrollIndicator
                 >
@@ -759,7 +833,7 @@ export default function PlantProfileScreen({
                       </Text>
                     </View>
                   ) : null}
-                </ScrollView>
+                </Animated.ScrollView>
               </>
             )}
           </View>
@@ -1013,6 +1087,8 @@ const styles = StyleSheet.create({
     paddingBottom: 120,
   },
 
+  scrollWithPendingPhoto: { paddingBottom: 170 },
+
   infoSection: {
     marginTop: spacing.sm,
   },
@@ -1204,6 +1280,25 @@ const styles = StyleSheet.create({
     opacity: 0.6,
   },
 
+  discardPhotoButton: {
+    flex: 0,
+    alignSelf: "flex-start",
+    paddingHorizontal: spacing.md,
+  },
+  photoTimelineNotice: {
+    alignItems: "flex-start",
+    gap: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  photoTimelineNoticeText: {
+    fontFamily: fonts.hankenRegular,
+    fontSize: 14,
+    color: colors.muted,
+  },
+  photoTimelineButton: {
+    flex: 0,
+    paddingHorizontal: spacing.md,
+  },
   timelineHeader: {
     marginTop: spacing.gutter,
     marginBottom: spacing.sm,
@@ -1322,6 +1417,9 @@ const styles = StyleSheet.create({
     bottom: 32,
     left: spacing.gutter,
     right: spacing.gutter,
+    gap: spacing.sm,
+  },
+  bottomActions: {
     flexDirection: "row",
     gap: spacing.md,
   },
@@ -1333,6 +1431,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingVertical: 14,
     alignItems: "center",
+  },
+  photoCheckInPressed: {
+    opacity: 0.8,
   },
   secondaryBottomText: {
     fontFamily: fonts.hankenSemiBold,
