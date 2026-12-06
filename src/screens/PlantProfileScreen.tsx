@@ -25,7 +25,11 @@ import {
   logWatering,
 } from "../lib/events";
 import { deletePlant } from "../lib/plants";
-import { hasPendingPhotoCheckIn, savePhotoCheckIn } from "../lib/photoCheckIn";
+import {
+  discardPendingPhotoCheckIn,
+  hasPendingPhotoCheckIn,
+  savePhotoCheckIn,
+} from "../lib/photoCheckIn";
 import { proposeFrequency } from "../lib/learning";
 import {
   colors,
@@ -200,6 +204,7 @@ export default function PlantProfileScreen({
   const photoCheckInRef = useRef(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [photoPending, setPhotoPending] = useState(false);
+  const [discardingPhoto, setDiscardingPhoto] = useState(false);
   const [photoTimelineStale, setPhotoTimelineStale] = useState(false);
   const [refreshingPhotoTimeline, setRefreshingPhotoTimeline] = useState(false);
   const [analysisResult, setAnalysisResult] =
@@ -430,6 +435,32 @@ export default function PlantProfileScreen({
     }
   }
 
+  async function handleDiscardPhotoCheckIn() {
+    if (photoCheckInRef.current) return;
+    photoCheckInRef.current = true;
+    setDiscardingPhoto(true);
+    try {
+      await discardPendingPhotoCheckIn(session.user.id, plantId);
+      setPhotoPending(false);
+      Alert.alert(
+        "Photo discard requested",
+        "PlantDiary will finish cleanup when connected. If the check-in was already saved, it stays in your timeline."
+      );
+    } catch {
+      Alert.alert("Could not request photo discard", "Your draft is still available. Please try again.");
+    } finally {
+      photoCheckInRef.current = false;
+      setDiscardingPhoto(false);
+    }
+  }
+
+  function confirmDiscardPhotoCheckIn() {
+    Alert.alert("Discard this check-in?", "PlantDiary will remove the pending photo.", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Discard", style: "destructive", onPress: handleDiscardPhotoCheckIn },
+    ]);
+  }
+
   async function handlePhotoCheckIn() {
     if (!plant || photoCheckInRef.current || refreshingPhotoTimeline) return;
     if (Platform.OS === "web") {
@@ -527,7 +558,7 @@ export default function PlantProfileScreen({
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={[styles.scroll, photoPending && styles.scrollWithPendingPhoto]}
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.infoSection}>
@@ -724,26 +755,41 @@ export default function PlantProfileScreen({
       </ScrollView>
 
       <View style={styles.bottomBar}>
-        <Pressable
-          style={({ pressed }) => [styles.secondaryBottom, pressed && styles.photoCheckInPressed]}
-          accessibilityRole="button"
-          disabled={refreshingPhotoTimeline}
-          onPress={handlePhotoCheckIn}
-        >
-          {photoPending ? (
-            <Animated.Text entering={photoContentFade} style={styles.secondaryBottomText}>
-              Resume check-in
-            </Animated.Text>
-          ) : (
-            <Text style={styles.secondaryBottomText}>Photo check-in</Text>
-          )}
-        </Pressable>
-        <Pressable
-          style={styles.primaryBottom}
-          onPress={() => setShowLogModal(true)}
-        >
-          <Text style={styles.primaryBottomText}>+ Log event</Text>
-        </Pressable>
+        {photoPending && (
+          <Pressable
+            accessibilityRole="button"
+            disabled={discardingPhoto}
+            onPress={confirmDiscardPhotoCheckIn}
+            style={[styles.secondaryButton, styles.discardPhotoButton]}
+          >
+            <Text style={styles.removeButtonText}>
+              {discardingPhoto ? "Discarding…" : "Discard pending check-in"}
+            </Text>
+          </Pressable>
+        )}
+
+        <View style={styles.bottomActions}>
+          <Pressable
+            style={({ pressed }) => [styles.secondaryBottom, pressed && styles.photoCheckInPressed]}
+            accessibilityRole="button"
+            disabled={refreshingPhotoTimeline || discardingPhoto}
+            onPress={handlePhotoCheckIn}
+          >
+            {photoPending ? (
+              <Animated.Text entering={photoContentFade} style={styles.secondaryBottomText}>
+                Resume check-in
+              </Animated.Text>
+            ) : (
+              <Text style={styles.secondaryBottomText}>Photo check-in</Text>
+            )}
+          </Pressable>
+          <Pressable
+            style={styles.primaryBottom}
+            onPress={() => setShowLogModal(true)}
+          >
+            <Text style={styles.primaryBottomText}>+ Log event</Text>
+          </Pressable>
+        </View>
       </View>
 
       <Modal
@@ -1041,6 +1087,8 @@ const styles = StyleSheet.create({
     paddingBottom: 120,
   },
 
+  scrollWithPendingPhoto: { paddingBottom: 170 },
+
   infoSection: {
     marginTop: spacing.sm,
   },
@@ -1232,6 +1280,11 @@ const styles = StyleSheet.create({
     opacity: 0.6,
   },
 
+  discardPhotoButton: {
+    flex: 0,
+    alignSelf: "flex-start",
+    paddingHorizontal: spacing.md,
+  },
   photoTimelineNotice: {
     alignItems: "flex-start",
     gap: spacing.sm,
@@ -1364,6 +1417,9 @@ const styles = StyleSheet.create({
     bottom: 32,
     left: spacing.gutter,
     right: spacing.gutter,
+    gap: spacing.sm,
+  },
+  bottomActions: {
     flexDirection: "row",
     gap: spacing.md,
   },

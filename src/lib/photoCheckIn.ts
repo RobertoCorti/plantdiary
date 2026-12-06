@@ -28,6 +28,17 @@ type PendingCheckIn = {
 };
 
 const inFlight = new Map<string, Promise<{ event: PlantEvent; analysis: AIPhotoAnalysisResult }>>();
+const discarding = new Set<string>();
+const discardListeners = new Set<(userId: string) => void>();
+
+export function onPhotoCheckInDiscard(listener: (userId: string) => void): () => void {
+  discardListeners.add(listener);
+  return () => { discardListeners.delete(listener); };
+}
+
+function discardPrefix(userId: string): string {
+  return `discard-photo-check-in-${userId}-`;
+}
 
 function draftFile(userId: string, plantId: string): string {
   if (!FileSystem.documentDirectory) throw new Error("Local storage is unavailable.");
@@ -48,6 +59,84 @@ async function readSnapshot(file: string): Promise<string | null> {
 export async function hasPendingPhotoCheckIn(userId: string, plantId: string): Promise<boolean> {
   if (Platform.OS === "web") return false;
   return (await FileSystem.getInfoAsync(draftFile(userId, plantId))).exists;
+}
+
+async function removeLocalPhoto(uri: string): Promise<void> {
+  await Promise.all([uri, uri + ".weather.json", uri + ".analysis.json"].map(
+    (path) => FileSystem.deleteAsync(path, { idempotent: true })
+  ));
+}
+
+export async function discardPendingPhotoCheckIn(userId: string, plantId: string): Promise<void> {
+  const file = draftFile(userId, plantId);
+  if (inFlight.has(file) || discarding.has(file)) {
+    throw new Error("Wait for the current photo check-in action to finish.");
+  }
+  discarding.add(file);
+  try {
+    const draft = await readSnapshot(file);
+    if (draft === null) return;
+    const pending = JSON.parse(draft) as PendingCheckIn;
+    const marker = FileSystem.documentDirectory + discardPrefix(userId) + pending.id + ".json";
+    // Move the draft out of the save path before any network request can run.
+    await FileSystem.moveAsync({ from: file, to: marker });
+    for (const listener of discardListeners) listener(userId);
+  } finally {
+    discarding.delete(file);
+  }
+}
+
+async function submitPhotoDiscard(supabase: SupabaseClient, session: Session, path: string) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  const authorization = `Bearer ${session.access_token}`;
+  try {
+    // Reserve even if no upload happened, so a delayed reservation cannot reopen the path.
+    const { error: reserveError } = await supabase.rpc("reserve_plant_photo", {
+      p_object_path: path,
+    }).setHeader("Authorization", authorization).abortSignal(controller.signal);
+    if (reserveError && reserveError.code !== "22023") throw reserveError;
+
+    const { data, error } = await supabase.rpc("discard_plant_photo", {
+      p_object_path: path,
+    }).setHeader("Authorization", authorization).abortSignal(controller.signal);
+    if (error || typeof data !== "boolean") {
+      throw error ?? new Error("Could not confirm the photo discard.");
+    }
+    // False means an existing reference was kept, so remote cleanup is unnecessary.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function resumePhotoCheckInDiscards(supabase: SupabaseClient, userId: string): Promise<boolean> {
+  if (Platform.OS === "web") return false;
+  const directory = FileSystem.documentDirectory;
+  if (!directory) return true;
+  let pending = false;
+  try {
+    const prefix = discardPrefix(userId);
+    const files = await FileSystem.readDirectoryAsync(directory);
+    for (const name of files.filter((entry) => entry.startsWith(prefix) && entry.endsWith(".json"))) {
+      const file = directory + name;
+      try {
+        const draft = await readSnapshot(file);
+        if (draft === null) continue;
+        const checkIn = JSON.parse(draft) as PendingCheckIn;
+        const { data: { session }, error } = await supabase.auth.getSession();
+        if (error || session?.user.id !== userId) return true;
+
+        await submitPhotoDiscard(supabase, session, checkIn.photo.path);
+        await removeLocalPhoto(checkIn.photo.uri);
+        await FileSystem.deleteAsync(file, { idempotent: true });
+      } catch {
+        pending = true;
+      }
+    }
+  } catch {
+    return true;
+  }
+  return pending;
 }
 
 async function createDraft(
@@ -175,9 +264,7 @@ async function saveCheckIn(
 
   try {
     await FileSystem.deleteAsync(file, { idempotent: true });
-    await Promise.all([snapshot, weatherFile, analysisFile].map(
-      (path) => FileSystem.deleteAsync(path, { idempotent: true })
-    ));
+    await removeLocalPhoto(snapshot);
   } catch (error) {
     log.warn("storage", "Could not remove the local photo check-in draft after saving", error);
   }
@@ -189,6 +276,7 @@ export async function savePhotoCheckIn(
 ): Promise<{ event: PlantEvent; analysis: AIPhotoAnalysisResult }> {
   if (Platform.OS === "web") throw new Error("Photo check-in recovery is available on mobile.");
   const key = draftFile(userId, plantId);
+  if (discarding.has(key)) throw new Error("Wait for the photo discard to finish.");
   const existing = inFlight.get(key);
   if (existing) return existing;
 

@@ -23,7 +23,7 @@ function setup(state = {
 }, platform = "ios") {
   const exports = {};
   vm.runInNewContext(js, {
-    exports,
+    exports, AbortController, setTimeout, clearTimeout,
     process: { env: { EXPO_PUBLIC_SUPABASE_URL: "https://example.test" } },
     async fetch(url, request) {
       assert.equal(url, "https://example.test/functions/v1/analyze-plant");
@@ -50,6 +50,9 @@ function setup(state = {
       } };
       if (name === "expo-file-system/legacy") return {
         documentDirectory: "file:///documents/",
+        readDirectoryAsync: async (directory) => [...state.files.keys()]
+          .filter((name) => name.startsWith(directory))
+          .map((name) => name.slice(directory.length)),
         getInfoAsync: async (path) => ({ exists: state.files.has(path) }),
         readAsStringAsync: async (path) => state.files.get(path),
         copyAsync: async ({ from, to }) => state.files.set(to, from),
@@ -79,25 +82,42 @@ function setup(state = {
     rpc(name, payload) {
       const query = {
         single() { return query; },
-        async setHeader(key, value) {
-          assert.equal(key, "Authorization");
-          assert.equal(value, "Bearer token");
-          const args = JSON.parse(JSON.stringify(payload));
-          state.calls.push([name, args]);
-          if (name === "reserve_plant_photo") return {};
-          assert.equal(name, "record_photo_check_in");
-          if (state.failSave) return { error: new Error("save failed") };
-          const previous = state.saved.get(args.p_event_id);
-          if (previous) assert.deepEqual(args, previous.args);
-          const event = previous?.event ?? {
-            id: args.p_event_id, plant_id: args.p_plant_id, user_id: state.owner, event_type: "photo",
-            photo_url: args.p_photo_path, ai_analysis: args.p_ai_analysis, created_at: args.p_captured_at,
-            notes: args.p_notes, weather: args.p_weather,
-          };
-          state.saved.set(event.id, { args, event });
-          return state.loseSave ? { error: new Error("save response lost") } : { data: event };
+        setHeader(key, value) {
+          const reply = submit(key, value);
+          reply.abortSignal = () => reply;
+          return reply;
         },
       };
+      async function submit(key, value) {
+        assert.equal(key, "Authorization");
+        assert.equal(value, "Bearer token");
+        const args = JSON.parse(JSON.stringify(payload));
+        state.calls.push([name, args]);
+        if (name === "reserve_plant_photo") {
+          if (state.offline) return { error: new Error("offline") };
+          if (state.discarded?.has(args.p_object_path)) return { error: { code: "22023" } };
+          return {};
+        }
+        if (name === "discard_plant_photo") {
+          if ([...state.saved.values()].some(({ event }) => event.photo_url === args.p_object_path)) {
+            return { data: false };
+          }
+          state.discarded ??= new Set();
+          state.discarded.add(args.p_object_path);
+          return state.loseDiscard ? { error: new Error("discard response lost") } : { data: true };
+        }
+        assert.equal(name, "record_photo_check_in");
+        if (state.failSave) return { error: new Error("save failed") };
+        const previous = state.saved.get(args.p_event_id);
+        if (previous) assert.deepEqual(args, previous.args);
+        const event = previous?.event ?? {
+          id: args.p_event_id, plant_id: args.p_plant_id, user_id: state.owner, event_type: "photo",
+          photo_url: args.p_photo_path, ai_analysis: args.p_ai_analysis, created_at: args.p_captured_at,
+          notes: args.p_notes, weather: args.p_weather,
+        };
+        state.saved.set(event.id, { args, event });
+        return state.loseSave ? { error: new Error("save response lost") } : { data: event };
+      }
       return query;
     },
   };
@@ -105,6 +125,9 @@ function setup(state = {
     state,
     save: (draft, plant = "plant") => exports.savePhotoCheckIn(db, "owner", plant, draft),
     pending: (plant = "plant") => exports.hasPendingPhotoCheckIn("owner", plant),
+    discard: () => exports.discardPendingPhotoCheckIn("owner", "plant"),
+    resumeDiscards: (owner = "owner") => exports.resumePhotoCheckInDiscards(db, owner),
+    onDiscard: exports.onPhotoCheckInDiscard,
   };
 }
 
@@ -196,4 +219,66 @@ test("a second account cannot submit the original account's pending check-in", a
   await assert.rejects(setup(s.state).save(), /same account/);
   assert.equal(s.state.calls.length, previousCalls);
   assert.equal(await s.pending(), true);
+});
+
+test("offline discard survives restart and retires the original upload path", async () => {
+  const first = setup();
+  first.state.failAnalysis = true;
+  await assert.rejects(first.save(input), /Analysis failed/);
+  const oldPath = [...first.state.uploaded][0];
+  const notified = [];
+  const unsubscribe = first.onDiscard((owner) => notified.push(owner));
+  first.state.offline = true;
+  await first.discard();
+  unsubscribe();
+  assert.deepEqual(notified, ["owner"]);
+  assert.equal(await first.pending(), false);
+  assert.equal(await first.resumeDiscards(), true);
+  await assert.rejects(first.save(), /no pending photo/);
+
+  first.state.offline = false;
+  const restarted = setup(first.state);
+  assert.equal(await restarted.resumeDiscards(), false);
+  assert.deepEqual([...first.state.discarded], [oldPath]);
+  assert.equal(first.state.files.size, 0);
+});
+
+test("discard retries a lost reply even when the server already closed the path", async () => {
+  const first = setup();
+  first.state.failAnalysis = true;
+  await assert.rejects(first.save(input), /Analysis failed/);
+  await first.discard();
+  first.state.loseDiscard = true;
+  assert.equal(await first.resumeDiscards(), true);
+  assert.equal(first.state.discarded.size, 1);
+  first.state.loseDiscard = false;
+  assert.equal(await setup(first.state).resumeDiscards(), false);
+  assert.equal(first.state.files.size, 0);
+});
+
+test("discard preserves a check-in whose save confirmation was lost", async () => {
+  const first = setup();
+  first.state.loseSave = true;
+  await assert.rejects(first.save(input), /save response lost/);
+  const [saved] = first.state.saved.values();
+  await first.discard();
+  assert.equal(await setup(first.state).resumeDiscards(), false);
+  assert.equal(first.state.saved.size, 1);
+  assert.ok(first.state.uploaded.has(saved.event.photo_url));
+  assert.equal(first.state.discarded, undefined);
+  assert.equal(first.state.files.size, 0);
+});
+
+test("discard recovery leaves another account's requests on the device", async () => {
+  const first = setup();
+  first.state.failAnalysis = true;
+  await assert.rejects(first.save(input), /Analysis failed/);
+  await first.discard();
+  const previousCalls = first.state.calls.length;
+  first.state.owner = "other";
+  const restarted = setup(first.state);
+  assert.equal(await restarted.resumeDiscards("other"), false);
+  assert.equal(await restarted.resumeDiscards(), true);
+  assert.equal(first.state.calls.length, previousCalls);
+  assert.ok(first.state.files.size > 0);
 });
