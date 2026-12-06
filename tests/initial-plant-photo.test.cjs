@@ -5,9 +5,14 @@ const { test } = require("node:test");
 const vm = require("node:vm");
 const ts = require("typescript");
 
-const js = ts.transpileModule(fs.readFileSync("src/lib/initialPlantPhoto.ts", "utf8"), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+function transpile(path) {
+  return ts.transpileModule(fs.readFileSync(path, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+}
+
+const js = transpile("src/lib/initialPlantPhoto.ts");
+const uploadJs = transpile("src/lib/plantPhotoUpload.ts");
 const cameraUri = "file:///cache/camera.jpg";
 const session = { user: { id: "user-a" }, access_token: "account-token" };
 
@@ -17,7 +22,7 @@ function setup({ files = new Map(), keys = new Map(), replies = [], failPersist 
   const rpcCalls = [];
   const timeline = [];
   const exports = {};
-  vm.runInNewContext(js, {
+  const context = {
     exports, AbortController, setTimeout, clearTimeout,
     localStorage: Object.assign(webStorage, {
       setItem(key, value) { this[key] = value; },
@@ -44,6 +49,11 @@ function setup({ files = new Map(), keys = new Map(), replies = [], failPersist 
       }
     },
     require(name) {
+      if (name === "./plantPhotoUpload") {
+        const uploadExports = {};
+        vm.runInNewContext(uploadJs, { ...context, exports: uploadExports });
+        return uploadExports;
+      }
       if (name === "react-native") return { Platform: { OS: platform } };
       if (name === "expo-crypto") return { randomUUID };
       if (name === "expo-secure-store") return {
@@ -67,7 +77,8 @@ function setup({ files = new Map(), keys = new Map(), replies = [], failPersist 
       };
       throw new Error("Unexpected module: " + name);
     },
-  });
+  };
+  vm.runInNewContext(js, context);
   const db = {
     auth: { getSession: async () => ({ data: {
       session: { ...session, user: { id: account } },
