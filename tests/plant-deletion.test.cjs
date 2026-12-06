@@ -11,6 +11,7 @@ function load(timers = { setTimeout, clearTimeout }) {
   }).outputText;
   vm.runInNewContext(js, { exports, ...timers, require(name) {
     if (name === './logger') return { log: { warn() {} } };
+    if (name === './initialPlantPhoto') return { resumeInitialPhotoDiscards: async () => false };
     if (name === './location' || name === './weather') return {};
     throw new Error(`Unexpected dependency ${name}`);
   } });

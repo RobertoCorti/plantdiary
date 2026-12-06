@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Image,
@@ -27,17 +27,26 @@ import { EyebrowLabel } from "../components/EyebrowLabel";
 import { LastWateredField } from "../components/LastWateredField";
 import { BreathingMark } from "../components/BreathingMark";
 import { EventIcon } from "../components/EventIcon";
-import { createPlant, saveInitialPlantPhoto } from "../lib/plants";
+import { pendingPlantName, savePlantCreation } from "../lib/plantCreation";
+import {
+  discardInitialPhoto,
+  prepareInitialPhoto,
+  readInitialPhoto,
+  readPhotoIdentification,
+  savePhotoIdentification,
+  uploadInitialPhoto,
+} from "../lib/initialPlantPhoto";
 import type { Plant, AIIdentificationResult } from "../types";
 
 type Props = {
   session: Session;
-  onPlantAdded: (plant: Plant) => void;
+  onPlantAdded: (plant: Plant) => void | Promise<void>;
   onClose: (savedPlant?: Plant) => void;
   mode?: "default" | "onboarding";
 };
 
 type Step = "identifying" | "details" | "saving";
+type PhotoDraft = Awaited<ReturnType<typeof prepareInitialPhoto>>;
 
 const CONFIDENCE_FILL: Record<AIIdentificationResult["confidence"], number> = {
   low: 28,
@@ -52,13 +61,23 @@ export default function AddPlantScreen({
   mode = "default",
 }: Props) {
   const [step, setStep] = useState<Step>("details");
-  const [imageUri, setImageUri] = useState<string | null>(null);
+  const [photoDraft, setPhotoDraft] = useState<PhotoDraft | null>(null);
+  const imageUri = photoDraft?.uri;
+  const choosingPhoto = useRef(false);
+  const uploadingPhoto = useRef(false);
+  const restoredPhotoAccount = useRef<string | null>(null);
+  const latestSession = useRef(session);
   const [photoPath, setPhotoPath] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<AIIdentificationResult | null>(null);
   const [nickname, setNickname] = useState("");
   const [species, setSpecies] = useState("");
   const [speciesEdited, setSpeciesEdited] = useState(false);
-  const [savedPlant, setSavedPlant] = useState<Plant | null>(null);
+  const [pendingName, setPendingName] = useState<string | null>(null);
+  const [checkingPending, setCheckingPending] = useState(true);
+  const [pendingReadFailed, setPendingReadFailed] = useState(false);
+  const [pendingCheck, setPendingCheck] = useState(0);
+  const [confirmedPlant, setConfirmedPlant] = useState<Plant | null>(null);
+  const activeAccount = useRef<string | null>(null);
   const saving = useRef(false);
   const [lastWateredAt, setLastWateredAt] = useState<string | null>(null);
   const [location, setLocation] = useState("");
@@ -69,12 +88,128 @@ export default function AddPlantScreen({
   const careSuggestion = speciesEdited ? null : aiResult;
   const isOnboarding = mode === "onboarding";
 
+  useEffect(() => {
+    latestSession.current = session;
+  }, [session]);
+
+  const uploadAndIdentify = useCallback(async (draft: PhotoDraft, retry: boolean) => {
+    if (uploadingPhoto.current) return;
+    uploadingPhoto.current = true;
+    const currentSession = latestSession.current;
+    const userId = currentSession.user.id;
+    setStep("identifying");
+    setError(null);
+    let uploaded = false;
+    try {
+      await uploadInitialPhoto(supabase, currentSession, draft, retry);
+      if (activeAccount.current !== userId) return;
+      uploaded = true;
+      setPhotoPath(draft.path);
+
+      let result = await readPhotoIdentification(draft);
+      if (!result) {
+        const response = await fetch(
+          `${process.env.EXPO_PUBLIC_SUPABASE_URL}/functions/v1/identify-plant`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${currentSession.access_token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ photo_path: draft.path }),
+          }
+        );
+        result = { analysis: response.ok ? await response.json() as AIIdentificationResult : null };
+        await savePhotoIdentification(draft, result).catch(() => undefined);
+      }
+
+      if (activeAccount.current !== userId) return;
+      if (result.analysis) {
+        setAiResult(result.analysis);
+        setSpecies(`${result.analysis.common_name} (${result.analysis.species})`);
+        setSpeciesEdited(false);
+      } else {
+        setError("Your photo is attached. You can save without identification.");
+      }
+    } catch {
+      if (activeAccount.current !== userId) return;
+      setError(uploaded
+        ? "Your photo is attached. You can save without identification."
+        : "Photo upload could not be confirmed. Retry the upload or save without the photo.");
+    } finally {
+      uploadingPhoto.current = false;
+      if (activeAccount.current === userId) setStep("details");
+    }
+  }, []);
+
+  useEffect(() => {
+    let current = true;
+    const userId = session.user.id;
+    activeAccount.current = userId;
+    setCheckingPending(true);
+
+    async function restoreDraft() {
+      try {
+        const pending = await pendingPlantName(userId);
+        if (!current) return;
+        setPendingName(pending);
+        setPendingReadFailed(false);
+        if (!pending && restoredPhotoAccount.current !== userId) {
+          const draft = await readInitialPhoto(userId);
+          if (!current) return;
+          restoredPhotoAccount.current = userId;
+          if (!draft) return;
+          setPhotoDraft(draft);
+          setCheckingPending(false);
+          await uploadAndIdentify(draft, true);
+        }
+      } catch {
+        if (current) setPendingReadFailed(true);
+      } finally {
+        if (current) setCheckingPending(false);
+      }
+    }
+
+    void restoreDraft();
+    return () => {
+      current = false;
+      activeAccount.current = null;
+    };
+  }, [session.user.id, pendingCheck, uploadAndIdentify]);
+
   function editSpecies(value: string) {
     setSpecies(value);
     setSpeciesEdited(true);
   }
 
+  async function removeSelectedPhoto(userId: string) {
+    if (!photoDraft) return;
+    await discardInitialPhoto(userId, photoDraft.path);
+    if (activeAccount.current === userId) {
+      setPhotoPath(null);
+      setAiResult(null);
+      setPhotoDraft(null);
+      if (aiResult && !speciesEdited) setSpecies("");
+      setError(null);
+    }
+  }
+
+  async function handleRemovePhoto() {
+    if (choosingPhoto.current || uploadingPhoto.current || saving.current) return;
+    choosingPhoto.current = true;
+    try {
+      await removeSelectedPhoto(session.user.id);
+    } catch {
+      setError("Could not remove the photo. Try again.");
+    } finally {
+      choosingPhoto.current = false;
+    }
+  }
+
   async function pickImage(useCamera: boolean) {
+    if (choosingPhoto.current || uploadingPhoto.current || saving.current) return;
+    choosingPhoto.current = true;
+    const userId = session.user.id;
     try {
       if (useCamera) {
         const { status } = await ImagePicker.requestCameraPermissionsAsync();
@@ -98,16 +233,23 @@ export default function AddPlantScreen({
         quality: 0.7,
       });
 
-      if (!result.canceled && result.assets[0]) {
-        const uri = result.assets[0].uri;
+      const asset = result.assets?.[0];
+      if (!result.canceled && asset && activeAccount.current === userId) {
+        await removeSelectedPhoto(userId);
+        if (activeAccount.current !== userId) return;
+        const draft = await prepareInitialPhoto(userId, asset.uri, asset.file);
+        if (activeAccount.current !== userId) return;
         setPhotoPath(null);
         setAiResult(null);
-        setImageUri(uri);
-        setError(null);
-        await uploadAndIdentify(uri);
+        setPhotoDraft(draft);
+        await uploadAndIdentify(draft, false);
       }
     } catch {
-      setError("Could not open the photo picker. You can still save with just a name.");
+      if (activeAccount.current === userId) {
+        setError("Could not prepare the photo. You can still add the plant.");
+      }
+    } finally {
+      choosingPhoto.current = false;
     }
   }
 
@@ -119,129 +261,88 @@ export default function AddPlantScreen({
     ]);
   }
 
-  async function uploadAndIdentify(uri: string) {
-    setStep("identifying");
-    setError(null);
-
-    let uploaded = false;
-    try {
-      const fileExt = uri.split(".").pop() ?? "jpg";
-      const objectPath = `${session.user.id}/${Date.now()}.${fileExt}`;
-
-      const contentType = `image/${fileExt === "jpg" ? "jpeg" : fileExt}`;
-      const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL!;
-
-      const formData = new FormData();
-      formData.append("file", {
-        uri,
-        name: objectPath.split("/").pop(),
-        type: contentType,
-      } as unknown as Blob);
-
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", `${supabaseUrl}/storage/v1/object/plant-photos/${objectPath}`);
-        xhr.setRequestHeader("Authorization", `Bearer ${session.access_token}`);
-        xhr.setRequestHeader("apikey", process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!);
-        xhr.setRequestHeader("x-upsert", "false");
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            resolve();
-          } else {
-            reject(new Error(`Upload failed: ${xhr.responseText}`));
-          }
-        };
-        xhr.timeout = 30000;
-        xhr.ontimeout = () => reject(new Error("Photo upload timed out"));
-        xhr.onerror = () => reject(new Error("Upload network error"));
-        xhr.send(formData);
-      });
-
-      setPhotoPath(objectPath);
-      uploaded = true;
-
-      const fnResp = await fetch(
-        `${supabaseUrl}/functions/v1/identify-plant`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${session.access_token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ photo_path: objectPath }),
-        }
-      );
-
-      if (!fnResp.ok) {
-        const errText = await fnResp.text();
-        throw new Error(`Identification failed (${fnResp.status}): ${errText}`);
-      }
-
-      const data = await fnResp.json();
-      setAiResult(data as AIIdentificationResult);
-      setSpecies(`${data.common_name} (${data.species})`);
-      setSpeciesEdited(false);
-      setStep("details");
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Something went wrong";
-      if (!uploaded) setImageUri(null);
-      setError(uploaded
-        ? `${message}. Your photo is attached; you can still save without identification.`
-        : "The photo could not be uploaded. Try choosing it again, or save with just a name.");
-      setStep("details");
-    }
-  }
-
   async function savePlant() {
-    if (saving.current) return;
-    if (!nickname.trim()) {
+    if (saving.current || choosingPhoto.current || uploadingPhoto.current) return;
+    if (!pendingName && !confirmedPlant && !nickname.trim()) {
       Alert.alert("Name required", "Give your plant a nickname.");
       return;
     }
 
     saving.current = true;
+    const userId = session.user.id;
     setStep("saving");
     setError(null);
 
-    // Keep the result local too: React state updates apply on the next render.
-    let plant = savedPlant;
     try {
-      plant = plant ?? await createPlant(supabase, {
-        user_id: session.user.id,
+      if (!pendingName && !confirmedPlant && photoDraft && !photoPath) {
+        await removeSelectedPhoto(userId);
+      }
+      const plant = confirmedPlant ?? await savePlantCreation(supabase, userId, pendingName ? undefined : {
         name: nickname,
         species,
         location,
         photo_url: photoPath,
         last_watered_at: lastWateredAt,
         watering_frequency_days: careSuggestion?.watering_frequency_days ?? null,
+        aiAnalysis: aiResult ? JSON.stringify(aiResult) : null,
       });
-      setSavedPlant(plant);
-      await saveInitialPlantPhoto(supabase, plant, aiResult ? JSON.stringify(aiResult) : null);
-
-      onPlantAdded(plant);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to save";
-      setError(plant
-        ? "Your plant is saved, but its first journal photo could not be saved. Retry below or close and return to Today."
-        : message);
-      setStep("details");
+      if (activeAccount.current !== userId) return;
+      setConfirmedPlant(plant);
+      try {
+        await onPlantAdded(plant);
+      } catch {
+        if (activeAccount.current === userId) setError("Your plant is saved. Try continuing again.");
+      }
+    } catch {
+      if (activeAccount.current !== userId) return;
+      setError("Plant save could not be confirmed. Try again to finish the same save.");
+      setPendingCheck((check) => check + 1);
     } finally {
       saving.current = false;
+      if (activeAccount.current === userId) setStep("details");
     }
   }
 
-  if (step === "identifying" || step === "saving") {
+  if (checkingPending || step === "identifying" || step === "saving") {
     return (
       <View style={styles.centered}>
         <BreathingMark size={64} color={colors.forest} />
         <Text style={styles.loadingText}>
-          {step === "identifying"
+          {checkingPending ? "Checking for a pending plant…" : step === "identifying"
             ? "Identifying your plant…"
             : "Saving…"}
         </Text>
         {imageUri && (
           <Image source={{ uri: imageUri }} style={styles.previewSmall} />
         )}
+      </View>
+    );
+  }
+
+  if (pendingReadFailed || pendingName || confirmedPlant) {
+    return (
+      <View style={styles.centered}>
+        <Text style={styles.title}>
+          {confirmedPlant?.name ?? pendingName ?? "Add a plant"}
+        </Text>
+        <Text style={styles.subtitle}>
+          {pendingReadFailed
+            ? "Couldn't check for a pending plant. Try again."
+            : confirmedPlant ? "Your plant is saved." : "Finish adding your plant."}
+        </Text>
+        {error && <Text style={styles.errorText}>{error}</Text>}
+        <Pressable
+          accessibilityRole="button"
+          style={styles.primaryButton}
+          onPress={pendingReadFailed ? () => setPendingCheck((check) => check + 1) : savePlant}
+        >
+          <Text style={styles.primaryButtonText}>
+            {pendingReadFailed ? "Try again" : confirmedPlant ? "Continue" : "Finish saving"}
+          </Text>
+        </Pressable>
+        <Pressable style={styles.cancelButton} onPress={() => onClose(confirmedPlant ?? undefined)}>
+          <Text style={styles.cancelButtonText}>Later</Text>
+        </Pressable>
       </View>
     );
   }
@@ -267,7 +368,7 @@ export default function AddPlantScreen({
             <Pressable
               accessibilityRole="button"
               style={styles.headerAction}
-              onPress={() => onClose(savedPlant ?? undefined)}
+              onPress={() => onClose()}
             >
               <Text style={styles.headerActionText}>Later</Text>
             </Pressable>
@@ -288,7 +389,6 @@ export default function AddPlantScreen({
               accessibilityLabel="Add an optional plant photo"
               style={styles.photoSlot}
               onPress={choosePhotoSource}
-              disabled={!!savedPlant}
             >
               {imageUri ? (
                 <Image source={{ uri: imageUri }} style={styles.photoSlotImage} />
@@ -316,7 +416,6 @@ export default function AddPlantScreen({
           placeholderTextColor={colors.muted}
           value={nickname}
           onChangeText={setNickname}
-          editable={!savedPlant}
           autoFocus={isOnboarding}
           onFocus={() => setNameFocused(true)}
           onBlur={() => setNameFocused(false)}
@@ -329,9 +428,8 @@ export default function AddPlantScreen({
           placeholderTextColor={colors.muted}
           value={species}
           onChangeText={editSpecies}
-          editable={!savedPlant}
         />
-        {!isOnboarding && !savedPlant && (
+        {!isOnboarding && (
           <>
             <Pressable
               accessibilityRole="button"
@@ -384,7 +482,6 @@ export default function AddPlantScreen({
               placeholder='e.g. "Living room window"'
               placeholderTextColor={colors.muted}
               accessibilityLabel="Location, optional"
-              editable={!savedPlant}
               value={location}
               onChangeText={setLocation}
             />
@@ -394,10 +491,23 @@ export default function AddPlantScreen({
         <LastWateredField
           value={lastWateredAt}
           onChange={setLastWateredAt}
-          disabled={!!savedPlant}
         />
 
         {error && <Text style={styles.errorText}>{error}</Text>}
+        {photoDraft && !photoPath && (
+          <Pressable
+            accessibilityRole="button"
+            style={styles.secondaryButton}
+            onPress={() => uploadAndIdentify(photoDraft, true)}
+          >
+            <Text style={styles.secondaryButtonText}>Retry photo upload</Text>
+          </Pressable>
+        )}
+        {photoDraft && (
+          <Pressable accessibilityRole="button" style={styles.cancelButton} onPress={handleRemovePhoto}>
+            <Text style={styles.cancelButtonText}>Remove photo</Text>
+          </Pressable>
+        )}
 
         <Pressable
           accessibilityRole="button"
@@ -410,21 +520,17 @@ export default function AddPlantScreen({
           onPress={savePlant}
         >
           <Text style={styles.primaryButtonText}>
-            {savedPlant
-              ? "Retry journal photo"
-              : nickname.trim() ? `Add ${nickname.trim()}` : "Add plant"}
+            {photoDraft && !photoPath ? "Save without photo" : nickname.trim() ? `Add ${nickname.trim()}` : "Add plant"}
           </Text>
         </Pressable>
 
         {!isOnboarding && (
           <Pressable
             style={styles.cancelButton}
-            onPress={() =>
-              savedPlant ? onPlantAdded(savedPlant) : onClose()
-            }
+            onPress={() => onClose()}
           >
             <Text style={styles.cancelButtonText}>
-              {savedPlant ? "Go to Today" : "Cancel"}
+              Cancel
             </Text>
           </Pressable>
         )}

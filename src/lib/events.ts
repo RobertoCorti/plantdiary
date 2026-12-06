@@ -7,7 +7,7 @@ import { fetchWeather } from "./weather";
 import { getHomeCoords } from "./location";
 import { log } from "./logger";
 
-async function captureWeather(
+export async function captureWeather(
   supabase: SupabaseClient,
   userId: string
 ): Promise<WeatherData | null> {
