@@ -3,6 +3,21 @@
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
 ## Last session: 2026-12-06
 
+### Floating navigation experiment
+
+- Branch: `codex/design-experiments`. The app uses one floating bar for Home,
+  Add plant, and Settings. Tabs share a 240 ms dissolve in both directions
+  and switch instantly with Reduce Motion. Detail screens use the native stack.
+- Add plant uses the seedling icon and keeps the existing form visible with
+  the navigation bar. Switching tabs preserves the draft. Saving or cancelling
+  returns to the previous tab. Home refreshes after the tab transition.
+- Roberto confirmed the navigation worked in the Android preview. Automated
+  checks passed: 117 Node tests, TypeScript, Expo config, iOS and Android
+  bundle exports, tab router return paths, and whitespace checks. Native
+  iOS layout and Reduce Motion still need a device check.
+- Pending: open a PR against `main`. GitHub automatic head-branch deletion is
+  already disabled for the repository, so the experiment branch stays after merge.
+
 ### Issue #51 — recoverable photo check-ins
 
 - Branch: `codex/51-recoverable-photo-checkin`. The app keeps the original photo,
