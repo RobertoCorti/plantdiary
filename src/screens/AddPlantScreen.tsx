@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Image,
@@ -27,12 +27,12 @@ import { EyebrowLabel } from "../components/EyebrowLabel";
 import { LastWateredField } from "../components/LastWateredField";
 import { BreathingMark } from "../components/BreathingMark";
 import { EventIcon } from "../components/EventIcon";
-import { createPlant, saveInitialPlantPhoto } from "../lib/plants";
+import { pendingPlantName, savePlantCreation } from "../lib/plantCreation";
 import type { Plant, AIIdentificationResult } from "../types";
 
 type Props = {
   session: Session;
-  onPlantAdded: (plant: Plant) => void;
+  onPlantAdded: (plant: Plant) => void | Promise<void>;
   onClose: (savedPlant?: Plant) => void;
   mode?: "default" | "onboarding";
 };
@@ -58,7 +58,12 @@ export default function AddPlantScreen({
   const [nickname, setNickname] = useState("");
   const [species, setSpecies] = useState("");
   const [speciesEdited, setSpeciesEdited] = useState(false);
-  const [savedPlant, setSavedPlant] = useState<Plant | null>(null);
+  const [pendingName, setPendingName] = useState<string | null>(null);
+  const [checkingPending, setCheckingPending] = useState(true);
+  const [pendingReadFailed, setPendingReadFailed] = useState(false);
+  const [pendingCheck, setPendingCheck] = useState(0);
+  const [confirmedPlant, setConfirmedPlant] = useState<Plant | null>(null);
+  const activeAccount = useRef<string | null>(null);
   const saving = useRef(false);
   const [lastWateredAt, setLastWateredAt] = useState<string | null>(null);
   const [location, setLocation] = useState("");
@@ -68,6 +73,29 @@ export default function AddPlantScreen({
 
   const careSuggestion = speciesEdited ? null : aiResult;
   const isOnboarding = mode === "onboarding";
+
+  useEffect(() => {
+    let current = true;
+    activeAccount.current = session.user.id;
+    setCheckingPending(true);
+    pendingPlantName(session.user.id).then(
+      (pending) => {
+        if (!current) return;
+        setPendingName(pending);
+        setPendingReadFailed(false);
+        setCheckingPending(false);
+      },
+      () => {
+        if (!current) return;
+        setPendingReadFailed(true);
+        setCheckingPending(false);
+      }
+    );
+    return () => {
+      current = false;
+      activeAccount.current = null;
+    };
+  }, [session.user.id, pendingCheck]);
 
   function editSpecies(value: string) {
     setSpecies(value);
@@ -194,54 +222,83 @@ export default function AddPlantScreen({
 
   async function savePlant() {
     if (saving.current) return;
-    if (!nickname.trim()) {
+    if (!pendingName && !confirmedPlant && !nickname.trim()) {
       Alert.alert("Name required", "Give your plant a nickname.");
       return;
     }
 
     saving.current = true;
+    const userId = session.user.id;
     setStep("saving");
     setError(null);
 
-    // Keep the result local too: React state updates apply on the next render.
-    let plant = savedPlant;
     try {
-      plant = plant ?? await createPlant(supabase, {
-        user_id: session.user.id,
+      const plant = confirmedPlant ?? await savePlantCreation(supabase, userId, pendingName ? undefined : {
         name: nickname,
         species,
         location,
         photo_url: photoPath,
         last_watered_at: lastWateredAt,
         watering_frequency_days: careSuggestion?.watering_frequency_days ?? null,
+        aiAnalysis: aiResult ? JSON.stringify(aiResult) : null,
       });
-      setSavedPlant(plant);
-      await saveInitialPlantPhoto(supabase, plant, aiResult ? JSON.stringify(aiResult) : null);
-
-      onPlantAdded(plant);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to save";
-      setError(plant
-        ? "Your plant is saved, but its first journal photo could not be saved. Retry below or close and return to Today."
-        : message);
-      setStep("details");
+      if (activeAccount.current !== userId) return;
+      setConfirmedPlant(plant);
+      try {
+        await onPlantAdded(plant);
+      } catch {
+        if (activeAccount.current === userId) setError("Your plant is saved. Try continuing again.");
+      }
+    } catch {
+      if (activeAccount.current !== userId) return;
+      setError("Plant save could not be confirmed. Try again to finish the same save.");
+      setPendingCheck((check) => check + 1);
     } finally {
       saving.current = false;
+      if (activeAccount.current === userId) setStep("details");
     }
   }
 
-  if (step === "identifying" || step === "saving") {
+  if (checkingPending || step === "identifying" || step === "saving") {
     return (
       <View style={styles.centered}>
         <BreathingMark size={64} color={colors.forest} />
         <Text style={styles.loadingText}>
-          {step === "identifying"
+          {checkingPending ? "Checking for a pending plant…" : step === "identifying"
             ? "Identifying your plant…"
             : "Saving…"}
         </Text>
         {imageUri && (
           <Image source={{ uri: imageUri }} style={styles.previewSmall} />
         )}
+      </View>
+    );
+  }
+
+  if (pendingReadFailed || pendingName || confirmedPlant) {
+    return (
+      <View style={styles.centered}>
+        <Text style={styles.title}>
+          {confirmedPlant?.name ?? pendingName ?? "Add a plant"}
+        </Text>
+        <Text style={styles.subtitle}>
+          {pendingReadFailed
+            ? "Couldn't check for a pending plant. Try again."
+            : confirmedPlant ? "Your plant is saved." : "Finish adding your plant."}
+        </Text>
+        {error && <Text style={styles.errorText}>{error}</Text>}
+        <Pressable
+          accessibilityRole="button"
+          style={styles.primaryButton}
+          onPress={pendingReadFailed ? () => setPendingCheck((check) => check + 1) : savePlant}
+        >
+          <Text style={styles.primaryButtonText}>
+            {pendingReadFailed ? "Try again" : confirmedPlant ? "Continue" : "Finish saving"}
+          </Text>
+        </Pressable>
+        <Pressable style={styles.cancelButton} onPress={() => onClose(confirmedPlant ?? undefined)}>
+          <Text style={styles.cancelButtonText}>Later</Text>
+        </Pressable>
       </View>
     );
   }
@@ -267,7 +324,7 @@ export default function AddPlantScreen({
             <Pressable
               accessibilityRole="button"
               style={styles.headerAction}
-              onPress={() => onClose(savedPlant ?? undefined)}
+              onPress={() => onClose()}
             >
               <Text style={styles.headerActionText}>Later</Text>
             </Pressable>
@@ -288,7 +345,6 @@ export default function AddPlantScreen({
               accessibilityLabel="Add an optional plant photo"
               style={styles.photoSlot}
               onPress={choosePhotoSource}
-              disabled={!!savedPlant}
             >
               {imageUri ? (
                 <Image source={{ uri: imageUri }} style={styles.photoSlotImage} />
@@ -316,7 +372,6 @@ export default function AddPlantScreen({
           placeholderTextColor={colors.muted}
           value={nickname}
           onChangeText={setNickname}
-          editable={!savedPlant}
           autoFocus={isOnboarding}
           onFocus={() => setNameFocused(true)}
           onBlur={() => setNameFocused(false)}
@@ -329,9 +384,8 @@ export default function AddPlantScreen({
           placeholderTextColor={colors.muted}
           value={species}
           onChangeText={editSpecies}
-          editable={!savedPlant}
         />
-        {!isOnboarding && !savedPlant && (
+        {!isOnboarding && (
           <>
             <Pressable
               accessibilityRole="button"
@@ -384,7 +438,6 @@ export default function AddPlantScreen({
               placeholder='e.g. "Living room window"'
               placeholderTextColor={colors.muted}
               accessibilityLabel="Location, optional"
-              editable={!savedPlant}
               value={location}
               onChangeText={setLocation}
             />
@@ -394,7 +447,6 @@ export default function AddPlantScreen({
         <LastWateredField
           value={lastWateredAt}
           onChange={setLastWateredAt}
-          disabled={!!savedPlant}
         />
 
         {error && <Text style={styles.errorText}>{error}</Text>}
@@ -410,21 +462,17 @@ export default function AddPlantScreen({
           onPress={savePlant}
         >
           <Text style={styles.primaryButtonText}>
-            {savedPlant
-              ? "Retry journal photo"
-              : nickname.trim() ? `Add ${nickname.trim()}` : "Add plant"}
+            {nickname.trim() ? `Add ${nickname.trim()}` : "Add plant"}
           </Text>
         </Pressable>
 
         {!isOnboarding && (
           <Pressable
             style={styles.cancelButton}
-            onPress={() =>
-              savedPlant ? onPlantAdded(savedPlant) : onClose()
-            }
+            onPress={() => onClose()}
           >
             <Text style={styles.cancelButtonText}>
-              {savedPlant ? "Go to Today" : "Cancel"}
+              Cancel
             </Text>
           </Pressable>
         )}

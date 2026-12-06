@@ -1,109 +1,178 @@
-const { test } = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const ts = require('typescript');
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { randomUUID } = require("node:crypto");
+const { test } = require("node:test");
+const vm = require("node:vm");
+const ts = require("typescript");
 
-// Exercise the actual TypeScript helper without loading React Native in Node.
-function setup({ coords = null, weatherFails = false, insertError = null, eventError = null } = {}) {
-  const writes = [];
-  const stored = new Map();
-  const weather = { temperature: 20, humidity: 60, precipitation: 0 };
+const js = ts.transpileModule(fs.readFileSync("src/lib/plantCreation.ts", "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+const photo = "user-a/first.jpg";
+const weather = { temperature: 19, humidity: 80, precipitation: 0 };
+const plant = {
+  name: "Fern",
+  species: null,
+  location: null,
+  photo_url: null,
+  watering_frequency_days: null,
+  last_watered_at: null,
+  aiAnalysis: null,
+};
+
+function setup({ files = new Map(), platform = "ios", account = "user-a",
+  homeWeather = weather, failWrite = false, failMove = false, failDelete = false } = {}) {
+  const calls = [];
+  let captureCount = 0;
+  let reply;
   const exports = {};
-  const js = ts.transpileModule(fs.readFileSync('src/lib/plants.ts', 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  vm.runInNewContext(js, { exports, require(name) {
-    if (name === './logger') return { log: { warn() {} } };
-    if (name === './location') return { getHomeCoords: async () => coords };
-    if (name === './weather') return { fetchWeather: async () => {
-      if (weatherFails) throw new Error('offline');
-      return weather;
-    } };
-    if (name === './photos') return { photoPathFromReference: (value) => value };
-    throw new Error(`Unexpected dependency: ${name}`);
-  } });
-  const db = { from(table) { return {
-    insert(row) {
-      writes.push({ table, row });
-      return { select() { return { single: async () => ({
-        data: { id: 'plant-1', created_at: '2026-09-06T12:00:00Z', ...row }, error: insertError,
-      }) }; } };
+  vm.runInNewContext(js, {
+    exports,
+    localStorage: {
+      getItem: (key) => files.get(key) ?? null,
+      setItem: (key, value) => files.set(key, value),
+      removeItem: (key) => files.delete(key),
     },
-    async upsert(row, options) {
-      writes.push({ table, row, options });
-      if (!eventError && (!stored.has(row.id) || !options.ignoreDuplicates)) stored.set(row.id, row);
-      return { error: eventError };
+    require(name) {
+      if (name === "react-native") return { Platform: { OS: platform } };
+      if (name === "expo-crypto") return { randomUUID };
+      if (name === "./events") return {
+        captureWeather: async () => { captureCount++; return homeWeather; },
+      };
+      if (name === "expo-file-system/legacy") return {
+        documentDirectory: "file:///test/",
+        getInfoAsync: async (path) => ({ exists: files.has(path) }),
+        readAsStringAsync: async (path) => files.get(path),
+        writeAsStringAsync: async (path, value) => {
+          if (failWrite) throw new Error("Cannot persist pending creation");
+          files.set(path, value);
+        },
+        moveAsync: async ({ from, to }) => {
+          if (failMove) throw new Error("Cannot finalize pending creation");
+          files.set(to, files.get(from));
+          files.delete(from);
+        },
+        deleteAsync: async (path) => {
+          if (failDelete) throw new Error("Cannot clear pending creation");
+          files.delete(path);
+        },
+      };
+      throw new Error("Unexpected module: " + name);
     },
-  }; } };
-  return { ...exports, db, writes, stored, weather };
+  });
+  const db = {
+    auth: { getSession: async () => ({
+      data: { session: { user: { id: account }, access_token: "account-token" } },
+      error: null,
+    }) },
+    rpc(name, payload) {
+      return {
+        single() {
+          return {
+            async setHeader(header, token) {
+              calls.push({ name, payload: JSON.parse(JSON.stringify(payload)), header, token });
+              assert.equal(JSON.parse([...files.values()][0]).p_plant_id, payload.p_plant_id);
+              return reply ?? { data: { id: payload.p_plant_id, user_id: account }, error: null };
+            },
+          };
+        },
+      };
+    },
+  };
+  return { ...exports, db, calls, files, captured: () => captureCount,
+    respondWith: (result) => { reply = result; } };
 }
 
-test('name-only plant trims the name and leaves unknown care information null', async () => {
+test("name-only creation submits once with unknown fields null", async () => {
   const s = setup();
-  const plant = await s.createPlant(s.db, { user_id: 'user-1', name: '  Giorgio  ' });
-  assert.equal(plant.name, 'Giorgio');
-  for (const field of ['species', 'location', 'photo_url', 'watering_frequency_days']) assert.equal(plant[field], null);
-  await s.saveInitialPlantPhoto(s.db, plant, null);
-  assert.equal(s.writes.length, 1);
+  const saved = await s.savePlantCreation(s.db, "user-a", { ...plant, name: "  Fern  " });
+  assert.equal(s.calls.length, 1);
+  assert.deepEqual(s.calls[0], {
+    name: "create_plant_with_initial_event",
+    payload: {
+      p_plant_id: saved.id, p_name: "Fern", p_species: null, p_location: null,
+      p_photo_path: null, p_watering_frequency_days: null, p_last_watered_at: null,
+      p_ai_analysis: null, p_weather: null,
+    },
+    header: "Authorization", token: "Bearer account-token",
+  });
+  assert.equal(s.captured(), 0);
+  assert.equal(await s.pendingPlantName("user-a"), null);
 });
 
-test('blank names and failed plant inserts propagate errors', async () => {
-  const s = setup({ insertError: new Error('insert failed') });
-  await assert.rejects(s.createPlant(s.db, { user_id: 'u', name: '  ' }), /name/);
-  assert.equal(s.writes.length, 0);
-  await assert.rejects(s.createPlant(s.db, { user_id: 'u', name: 'G' }), /insert failed/);
-});
-
-test('manual species does not invent a schedule', async () => {
+test("photo payload keeps analysis, home weather, and known care fields", async () => {
   const s = setup();
-  const plant = await s.createPlant(s.db, { user_id: 'u', name: 'G', species: ' Pothos ' });
-  assert.equal(plant.species, 'Pothos');
-  assert.equal(plant.watering_frequency_days, null);
+  const lastWatered = "2026-09-06T12:00:00Z";
+  const analysis = JSON.stringify({ species: "Nephrolepis exaltata" });
+  await s.savePlantCreation(s.db, "user-a", {
+    ...plant, species: " Boston fern ", location: " Living room ",
+    photo_url: photo, aiAnalysis: analysis,
+    last_watered_at: lastWatered, watering_frequency_days: 7,
+  });
+  const payload = s.calls[0].payload;
+  assert.equal(payload.p_species, "Boston fern");
+  assert.equal(payload.p_location, "Living room");
+  assert.equal(payload.p_photo_path, photo);
+  assert.equal(payload.p_ai_analysis, analysis);
+  assert.deepEqual(payload.p_weather, weather);
+  assert.equal(payload.p_last_watered_at, lastWatered);
+  assert.equal(payload.p_watering_frequency_days, 7);
+  assert.equal(s.captured(), 1);
 });
 
-test('first photo persists analysis and home weather, and retry does not duplicate it', async () => {
-  const s = setup({ coords: { lat: 1, lon: 2 } });
-  const plant = await s.createPlant(s.db, { user_id: 'u', name: 'G', photo_url: 'photo.jpg', watering_frequency_days: 7 });
-  await s.saveInitialPlantPhoto(s.db, plant, '{"species":"Pothos"}');
-  await s.saveInitialPlantPhoto(s.db, plant, '{"species":"Pothos"}');
-  assert.equal(s.stored.size, 1);
-  const event = s.stored.get(plant.id);
-  assert.equal(event.event_type, 'photo');
-  assert.equal(event.created_at, plant.created_at);
-  assert.equal(event.ai_analysis, '{"species":"Pothos"}');
-  assert.equal(event.weather, s.weather);
-  assert.equal(plant.watering_frequency_days, 7);
-});
+for (const platform of ["ios", "android", "web"]) {
+  test(platform + " can recover the same creation after losing the response and restarting", async () => {
+    const first = setup({ platform, homeWeather: null });
+    first.respondWith({ data: null, error: new Error("response lost") });
+    await assert.rejects(first.savePlantCreation(first.db, "user-a", { ...plant, photo_url: photo }),
+      /response lost/);
 
-test('missing home location or weather failure still saves the photo without weather', async () => {
-  for (const options of [{}, { coords: { lat: 1, lon: 2 }, weatherFails: true }]) {
+    const restarted = setup({ platform, files: first.files });
+    assert.equal(await restarted.pendingPlantName("user-a"), "Fern");
+    assert.equal(await restarted.pendingPlantName("user-b"), null);
+    await restarted.savePlantCreation(restarted.db, "user-a");
+    assert.deepEqual(restarted.calls[0], first.calls[0]);
+    assert.equal(restarted.captured(), 0);
+    assert.equal(await restarted.pendingPlantName("user-a"), null);
+  });
+}
+
+test("blank name and failures to persist the draft prevent any RPC", async () => {
+  const clean = setup();
+  await assert.rejects(clean.savePlantCreation(clean.db, "user-a", { ...plant, name: " " }), /name/);
+  assert.equal(clean.calls.length, 0);
+  for (const options of [{ failWrite: true }, { failMove: true }]) {
     const s = setup(options);
-    const plant = await s.createPlant(s.db, { user_id: 'u', name: 'G', photo_url: 'photo.jpg' });
-    await s.saveInitialPlantPhoto(s.db, plant, null);
-    assert.equal(s.stored.get(plant.id).weather, null);
+    await assert.rejects(s.savePlantCreation(s.db, "user-a", plant), /pending creation/);
+    assert.equal(s.calls.length, 0);
+    assert.equal(await s.pendingPlantName("user-a"), null);
   }
 });
 
-test('photo-event failure is surfaced so the form can offer retry', async () => {
-  const s = setup({ eventError: new Error('event failed') });
-  const plant = await s.createPlant(s.db, { user_id: 'u', name: 'G', photo_url: 'photo.jpg' });
-  await assert.rejects(s.saveInitialPlantPhoto(s.db, plant, null), /event failed/);
+test("same-account double submission shares one request", async () => {
+  const s = setup();
+  const first = s.savePlantCreation(s.db, "user-a", plant);
+  const second = s.savePlantCreation(s.db, "user-a", plant);
+  assert.equal(first, second);
+  await first;
+  assert.equal(s.calls.length, 1);
 });
 
-test('starting watering date saves on the plant without a watering event', async () => {
-  const s = setup();
-  const date = '2026-09-04T12:00:00.000Z';
-  const plant = await s.createPlant(s.db, { user_id: 'u', name: 'G', last_watered_at: date });
-  assert.equal(plant.last_watered_at, date);
-  assert.equal(s.writes.length, 1);
-  assert.equal(s.writes[0].table, 'plants');
+test("account switching blocks submission and leaves the original action pending", async () => {
+  const s = setup({ account: "user-b" });
+  await assert.rejects(s.savePlantCreation(s.db, "user-a", plant), /same account/);
+  assert.equal(s.calls.length, 0);
+  assert.equal(await s.pendingPlantName("user-a"), "Fern");
 });
 
-test('Not sure or an omitted starting date remains null', async () => {
+test("an invalid confirmation or failed local cleanup leaves the original action pending", async () => {
   const s = setup();
-  for (const value of [null, undefined]) {
-    const plant = await s.createPlant(s.db, { user_id: 'u', name: 'G', last_watered_at: value });
-    assert.equal(plant.last_watered_at, null);
-  }
+  s.respondWith({ data: null, error: null });
+  await assert.rejects(s.savePlantCreation(s.db, "user-a", plant), /confirm/);
+  const retry = setup({ files: s.files, failDelete: true });
+  await assert.rejects(retry.savePlantCreation(retry.db, "user-a"), /clear/);
+  const restarted = setup({ files: s.files });
+  await restarted.savePlantCreation(restarted.db, "user-a");
+  assert.deepEqual(restarted.calls[0], s.calls[0]);
 });
