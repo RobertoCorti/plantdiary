@@ -7,10 +7,10 @@ import {
   Text,
   View,
 } from "react-native";
-import { Host, Icon } from "@expo/ui";
-import { useIsFocused } from "@react-navigation/native";
+import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { Session } from "@supabase/supabase-js";
+import type { MainTabParamList } from "../navigation/AppTabs";
 import type { RootStackParamList } from "../../App";
 import { supabase } from "../lib/supabase";
 import { getWateringStatus, daysSinceWatered } from "../lib/watering";
@@ -33,14 +33,12 @@ import { PlantCard } from "../components/PlantCard";
 import { SignedPhoto } from "../components/SignedPhoto";
 import type { Plant, WateringStatus, WeatherData } from "../types";
 
-const settingsIcon = Icon.select({
-  ios: "gearshape",
-  android: import("@expo/material-symbols/settings.xml"),
-});
-
 type Props = {
   session: Session;
-  navigation: NativeStackNavigationProp<RootStackParamList, "Home">;
+  tabBarHeight: number;
+  backgroundPlantSaveCount: number;
+  tabNavigation: BottomTabNavigationProp<MainTabParamList, "Home">;
+  navigation: NativeStackNavigationProp<RootStackParamList, "MainTabs">;
 };
 
 function formatTodayHeader(): string {
@@ -52,7 +50,9 @@ function formatTodayHeader(): string {
   });
 }
 
-export default function HomeScreen({ session, navigation }: Props) {
+export default function HomeScreen({
+  session, navigation, tabBarHeight, tabNavigation, backgroundPlantSaveCount,
+}: Props) {
   const [plants, setPlants] = useState<Plant[]>([]);
   const [loading, setLoading] = useState(true);
   const [weather, setWeather] = useState<WeatherData | null>(null);
@@ -65,10 +65,8 @@ export default function HomeScreen({ session, navigation }: Props) {
   function bumpWaterTap(plantId: string) {
     setWaterTapSignals((s) => ({ ...s, [plantId]: (s[plantId] ?? 0) + 1 }));
   }
-  const isFocused = useIsFocused();
 
   const fetchPlants = useCallback(async () => {
-    setLoading(true);
     setFetchError(null);
     try {
       const { data, error } = await supabase
@@ -103,11 +101,20 @@ export default function HomeScreen({ session, navigation }: Props) {
   }, [session.user.id]);
 
   useEffect(() => {
-    if (isFocused) {
-      fetchPlants();
-      loadWeather();
+    function refreshIfFocused() {
+      if (!tabNavigation.isFocused()) return;
+      void fetchPlants();
+      void loadWeather();
     }
-  }, [isFocused, fetchPlants, loadWeather]);
+
+    refreshIfFocused();
+    const removeStackListener = navigation.addListener("focus", refreshIfFocused);
+    const removeTabListener = tabNavigation.addListener("transitionEnd", refreshIfFocused);
+    return () => {
+      removeStackListener();
+      removeTabListener();
+    };
+  }, [navigation, tabNavigation, fetchPlants, loadWeather, backgroundPlantSaveCount]);
 
   const grouped = useMemo(() => {
     const buckets: Record<WateringStatus, Plant[]> = {
@@ -321,33 +328,12 @@ export default function HomeScreen({ session, navigation }: Props) {
   return (
     <View style={styles.container}>
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={[styles.scroll, { paddingBottom: spacing.xl + tabBarHeight }]}
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.header}>
-          <View>
-            <Text style={styles.greeting}>Today</Text>
-            <Text style={styles.dateSubtitle}>{formatTodayHeader()}</Text>
-          </View>
-          <View style={styles.headerActions}>
-            <Pressable
-              style={styles.settingsButton}
-              onPress={() => navigation.navigate("Settings")}
-              accessibilityRole="button"
-              accessibilityLabel="Open settings"
-              hitSlop={4}
-            >
-              <Host matchContents>
-                <Icon name={settingsIcon} size={21} color={colors.forest} />
-              </Host>
-            </Pressable>
-            <Pressable
-              style={styles.addButton}
-              onPress={() => navigation.navigate("AddPlant")}
-            >
-              <Text style={styles.addButtonText}>+ Plant</Text>
-            </Pressable>
-          </View>
+          <Text style={styles.greeting}>Today</Text>
+          <Text style={styles.dateSubtitle}>{formatTodayHeader()}</Text>
         </View>
 
         {renderCareBridge()}
@@ -368,7 +354,7 @@ export default function HomeScreen({ session, navigation }: Props) {
             </Text>
             <Pressable
               style={styles.emptyAddButton}
-              onPress={() => navigation.navigate("AddPlant")}
+              onPress={() => tabNavigation.jumpTo("AddPlant")}
             >
               <Text style={styles.emptyAddButtonText}>Add your first plant</Text>
             </Pressable>
@@ -440,28 +426,9 @@ const styles = StyleSheet.create({
   scroll: {
     paddingHorizontal: spacing.gutter,
     paddingTop: 72,
-    paddingBottom: spacing.xl,
   },
   header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
     marginBottom: spacing.lg,
-  },
-  headerActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-  },
-  settingsButton: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.mist,
-    alignItems: "center",
-    justifyContent: "center",
   },
   greeting: {
     ...typography.display,
@@ -472,17 +439,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.muted,
     marginTop: 2,
-  },
-  addButton: {
-    backgroundColor: colors.forest,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.base,
-    paddingVertical: 10,
-  },
-  addButtonText: {
-    color: "#fff",
-    fontFamily: fonts.hankenSemiBold,
-    fontSize: 13,
   },
 
   bridgeCard: {

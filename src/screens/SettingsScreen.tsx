@@ -25,7 +25,8 @@ import { colors, fonts, radius, spacing, typography } from "../lib/theme";
 
 type Props = {
   session: Session;
-  navigation: NativeStackNavigationProp<RootStackParamList, "Settings">;
+  tabBarHeight: number;
+  navigation: NativeStackNavigationProp<RootStackParamList, "MainTabs">;
 };
 
 const replayIcon = Icon.select({
@@ -50,7 +51,7 @@ function initials(email?: string): string {
   ).toUpperCase();
 }
 
-export default function SettingsScreen({ session, navigation }: Props) {
+export default function SettingsScreen({ session, navigation, tabBarHeight }: Props) {
   const isFocused = useIsFocused();
   const [loggingOut, setLoggingOut] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
@@ -167,9 +168,14 @@ export default function SettingsScreen({ session, navigation }: Props) {
   }
 
   return (
-    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <ScreenHeader title="Settings" onBack={() => navigation.goBack()} />
+    <SafeAreaView style={styles.screen} edges={["top"]}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: spacing.xxl + tabBarHeight }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.header}>
+          <Text accessibilityRole="header" style={styles.title}>Settings</Text>
+        </View>
 
         <SectionLabel>Account</SectionLabel>
         <View style={styles.group}>
@@ -390,7 +396,7 @@ function ChevronIcon() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.paper },
-  content: { paddingHorizontal: spacing.gutter, paddingBottom: spacing.xxl },
+  content: { paddingHorizontal: spacing.gutter },
   header: { minHeight: 64, flexDirection: "row", alignItems: "center", marginBottom: spacing.lg },
   backButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   headerSpacer: { width: 44 },
