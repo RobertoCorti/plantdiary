@@ -43,6 +43,7 @@ type Props = {
   onPlantAdded: (plant: Plant) => void | Promise<void>;
   onClose: (savedPlant?: Plant) => void;
   mode?: "default" | "onboarding";
+  tabBarHeight?: number;
 };
 
 type Step = "identifying" | "details" | "saving";
@@ -59,6 +60,7 @@ export default function AddPlantScreen({
   onPlantAdded,
   onClose,
   mode = "default",
+  tabBarHeight,
 }: Props) {
   const [step, setStep] = useState<Step>("details");
   const [photoDraft, setPhotoDraft] = useState<PhotoDraft | null>(null);
@@ -87,6 +89,9 @@ export default function AddPlantScreen({
 
   const careSuggestion = speciesEdited ? null : aiResult;
   const isOnboarding = mode === "onboarding";
+  const tabBarClearance = tabBarHeight === undefined ? undefined : {
+    paddingBottom: spacing.xxl + tabBarHeight,
+  };
 
   useEffect(() => {
     latestSession.current = session;
@@ -305,7 +310,7 @@ export default function AddPlantScreen({
 
   if (checkingPending || step === "identifying" || step === "saving") {
     return (
-      <View style={styles.centered}>
+      <View style={[styles.centered, tabBarClearance]}>
         <BreathingMark size={64} color={colors.forest} />
         <Text style={styles.loadingText}>
           {checkingPending ? "Checking for a pending plant…" : step === "identifying"
@@ -321,7 +326,7 @@ export default function AddPlantScreen({
 
   if (pendingReadFailed || pendingName || confirmedPlant) {
     return (
-      <View style={styles.centered}>
+      <View style={[styles.centered, tabBarClearance]}>
         <Text style={styles.title}>
           {confirmedPlant?.name ?? pendingName ?? "Add a plant"}
         </Text>
@@ -350,11 +355,12 @@ export default function AddPlantScreen({
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={Platform.OS === "ios" && tabBarHeight === undefined ? "padding" : undefined}
     >
       <ScrollView
         contentContainerStyle={[
           styles.scrollContent,
+          tabBarClearance,
           isOnboarding && styles.onboardingScrollContent,
           isOnboarding && {
             paddingTop: insets.top + spacing.sm,

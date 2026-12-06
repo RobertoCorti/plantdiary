@@ -42,12 +42,10 @@ import { colors } from "./src/lib/theme";
 import { BreathingMark } from "./src/components/BreathingMark";
 import { SplashReveal } from "./src/components/SplashReveal";
 import AuthScreen, { ResetPasswordScreen } from "./src/screens/AuthScreen";
-import HomeScreen from "./src/screens/HomeScreen";
-import AddPlantScreen from "./src/screens/AddPlantScreen";
+import { AppTabs } from "./src/navigation/AppTabs";
 import PlantProfileScreen from "./src/screens/PlantProfileScreen";
 import PlantJournalScreen from "./src/screens/PlantJournalScreen";
 import OnboardingScreen from "./src/screens/OnboardingScreen";
-import SettingsScreen from "./src/screens/SettingsScreen";
 import NotificationSettingsScreen from "./src/screens/NotificationSettingsScreen";
 import FeedbackScreen from "./src/screens/FeedbackScreen";
 
@@ -56,14 +54,12 @@ SplashScreen.preventAutoHideAsync().catch(() => {
 });
 
 export type RootStackParamList = {
-  Home: undefined;
-  AddPlant: undefined;
+  MainTabs: undefined;
   PlantProfile: { plantId: string };
   PlantJournal: { plantId: string };
   Auth: undefined;
   Onboarding: undefined;
   OnboardingReplay: undefined;
-  Settings: undefined;
   NotificationSettings: undefined;
   Feedback: undefined;
 };
@@ -309,10 +305,8 @@ export default function App() {
             </Stack.Screen>
           ) : (
             <>
-              <Stack.Screen name="Home">
-                {(props: NativeStackScreenProps<RootStackParamList, "Home">) => (
-                  <HomeScreen session={session} navigation={props.navigation} />
-                )}
+              <Stack.Screen name="MainTabs">
+                {({ navigation }) => <AppTabs session={session} navigation={navigation} />}
               </Stack.Screen>
               <Stack.Screen name="PlantProfile">
                 {(props: NativeStackScreenProps<RootStackParamList, "PlantProfile">) => (
@@ -328,23 +322,6 @@ export default function App() {
                   <PlantJournalScreen
                     session={session}
                     plantId={props.route.params.plantId}
-                    navigation={props.navigation}
-                  />
-                )}
-              </Stack.Screen>
-              <Stack.Screen name="AddPlant" options={{ presentation: "modal" }}>
-                {(props: NativeStackScreenProps<RootStackParamList, "AddPlant">) => (
-                  <AddPlantScreen
-                    session={session}
-                    onPlantAdded={() => props.navigation.goBack()}
-                    onClose={() => props.navigation.goBack()}
-                  />
-                )}
-              </Stack.Screen>
-              <Stack.Screen name="Settings">
-                {(props: NativeStackScreenProps<RootStackParamList, "Settings">) => (
-                  <SettingsScreen
-                    session={session}
                     navigation={props.navigation}
                   />
                 )}
