@@ -12,6 +12,7 @@ import {
   View,
 } from "react-native";
 import * as ImagePicker from "expo-image-picker";
+import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { Session } from "@supabase/supabase-js";
@@ -54,6 +55,8 @@ type Props = {
 };
 
 type AnalysisStatus = AIPhotoAnalysisResult["status"];
+
+const photoContentFade = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
 
 const ANALYSIS_TONE: Record<
   AnalysisStatus,
@@ -667,7 +670,7 @@ export default function PlantProfileScreen({
         </View>
 
         {photoTimelineStale && (
-          <View style={styles.photoTimelineNotice}>
+          <Animated.View entering={photoContentFade} style={styles.photoTimelineNotice}>
             <Text style={styles.photoTimelineNoticeText}>
               Photo check-in saved. The timeline could not refresh.
             </Text>
@@ -681,7 +684,7 @@ export default function PlantProfileScreen({
                 {refreshingPhotoTimeline ? "Refreshing…" : "Refresh timeline"}
               </Text>
             </Pressable>
-          </View>
+          </Animated.View>
         )}
 
         {events.length === 0 ? (
@@ -722,12 +725,18 @@ export default function PlantProfileScreen({
 
       <View style={styles.bottomBar}>
         <Pressable
-          style={styles.secondaryBottom}
+          style={({ pressed }) => [styles.secondaryBottom, pressed && styles.photoCheckInPressed]}
           accessibilityRole="button"
           disabled={refreshingPhotoTimeline}
           onPress={handlePhotoCheckIn}
         >
-          <Text style={styles.secondaryBottomText}>{photoPending ? "Resume check-in" : "Photo check-in"}</Text>
+          {photoPending ? (
+            <Animated.Text entering={photoContentFade} style={styles.secondaryBottomText}>
+              Resume check-in
+            </Animated.Text>
+          ) : (
+            <Text style={styles.secondaryBottomText}>Photo check-in</Text>
+          )}
         </Pressable>
         <Pressable
           style={styles.primaryBottom}
@@ -740,12 +749,12 @@ export default function PlantProfileScreen({
       <Modal
         visible={showAnalysisModal}
         transparent
-        animationType="slide"
+        animationType="none"
         onRequestClose={() => setShowAnalysisModal(false)}
       >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, styles.analysisModalContent]}>
-            {analysisResult && (
+            {showAnalysisModal && analysisResult && (
               <>
                 <View style={styles.analysisModalHeader}>
                   <Text style={styles.modalTitle}>Photo analysis</Text>
@@ -759,7 +768,8 @@ export default function PlantProfileScreen({
                     <Text style={styles.modalCloseButtonText}>×</Text>
                   </Pressable>
                 </View>
-                <ScrollView
+                <Animated.ScrollView
+                  entering={photoContentFade}
                   style={styles.analysisModalScroll}
                   showsVerticalScrollIndicator
                 >
@@ -777,7 +787,7 @@ export default function PlantProfileScreen({
                       </Text>
                     </View>
                   ) : null}
-                </ScrollView>
+                </Animated.ScrollView>
               </>
             )}
           </View>
@@ -1365,6 +1375,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingVertical: 14,
     alignItems: "center",
+  },
+  photoCheckInPressed: {
+    opacity: 0.8,
   },
   secondaryBottomText: {
     fontFamily: fonts.hankenSemiBold,
