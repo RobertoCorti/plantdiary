@@ -1,6 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Plant } from "../types";
 import { log } from "./logger";
+import { resumeInitialPhotoDiscards } from "./initialPlantPhoto";
+
+export async function resumeAllPlantPhotoCleanup(supabase: SupabaseClient, userId: string) {
+  const discardsPending = await resumeInitialPhotoDiscards(supabase, userId);
+  const cleanupPending = await resumePlantPhotoCleanup(supabase, userId);
+  return discardsPending || cleanupPending;
+}
 
 export async function deletePlant(
   supabase: SupabaseClient,

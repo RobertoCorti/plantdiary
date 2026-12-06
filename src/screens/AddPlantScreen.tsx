@@ -29,6 +29,7 @@ import { BreathingMark } from "../components/BreathingMark";
 import { EventIcon } from "../components/EventIcon";
 import { pendingPlantName, savePlantCreation } from "../lib/plantCreation";
 import {
+  discardInitialPhoto,
   prepareInitialPhoto,
   readInitialPhoto,
   readPhotoIdentification,
@@ -100,7 +101,7 @@ export default function AddPlantScreen({
     setError(null);
     let uploaded = false;
     try {
-      await uploadInitialPhoto(currentSession, draft, retry);
+      await uploadInitialPhoto(supabase, currentSession, draft, retry);
       if (activeAccount.current !== userId) return;
       uploaded = true;
       setPhotoPath(draft.path);
@@ -181,8 +182,32 @@ export default function AddPlantScreen({
     setSpeciesEdited(true);
   }
 
+  async function removeSelectedPhoto(userId: string) {
+    if (!photoDraft) return;
+    await discardInitialPhoto(userId, photoDraft.path);
+    if (activeAccount.current === userId) {
+      setPhotoPath(null);
+      setAiResult(null);
+      setPhotoDraft(null);
+      if (aiResult && !speciesEdited) setSpecies("");
+      setError(null);
+    }
+  }
+
+  async function handleRemovePhoto() {
+    if (choosingPhoto.current || uploadingPhoto.current || saving.current) return;
+    choosingPhoto.current = true;
+    try {
+      await removeSelectedPhoto(session.user.id);
+    } catch {
+      setError("Could not remove the photo. Try again.");
+    } finally {
+      choosingPhoto.current = false;
+    }
+  }
+
   async function pickImage(useCamera: boolean) {
-    if (choosingPhoto.current) return;
+    if (choosingPhoto.current || uploadingPhoto.current || saving.current) return;
     choosingPhoto.current = true;
     const userId = session.user.id;
     try {
@@ -210,6 +235,8 @@ export default function AddPlantScreen({
 
       const asset = result.assets?.[0];
       if (!result.canceled && asset && activeAccount.current === userId) {
+        await removeSelectedPhoto(userId);
+        if (activeAccount.current !== userId) return;
         const draft = await prepareInitialPhoto(userId, asset.uri, asset.file);
         if (activeAccount.current !== userId) return;
         setPhotoPath(null);
@@ -247,6 +274,9 @@ export default function AddPlantScreen({
     setError(null);
 
     try {
+      if (!pendingName && !confirmedPlant && photoDraft && !photoPath) {
+        await removeSelectedPhoto(userId);
+      }
       const plant = confirmedPlant ?? await savePlantCreation(supabase, userId, pendingName ? undefined : {
         name: nickname,
         species,
@@ -471,6 +501,11 @@ export default function AddPlantScreen({
             onPress={() => uploadAndIdentify(photoDraft, true)}
           >
             <Text style={styles.secondaryButtonText}>Retry photo upload</Text>
+          </Pressable>
+        )}
+        {photoDraft && (
+          <Pressable accessibilityRole="button" style={styles.cancelButton} onPress={handleRemovePhoto}>
+            <Text style={styles.cancelButtonText}>Remove photo</Text>
           </Pressable>
         )}
 

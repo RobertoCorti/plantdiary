@@ -95,7 +95,7 @@ async function savePlant(
   }
   // The pending plant now owns the remote reference. Clear the photo selection
   // before submission so it can't appear on the next plant after a lost response.
-  await clearInitialPhoto(userId);
+  await clearInitialPhoto(userId, pending.p_photo_path);
   // Use the checked session even if the global client switches accounts mid-request.
   const { data, error } = await supabase.rpc("create_plant_with_initial_event", pending)
     .single()

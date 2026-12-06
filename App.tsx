@@ -5,7 +5,7 @@ import {
   NativeStackScreenProps,
 } from "@react-navigation/native-stack";
 import { Session } from "@supabase/supabase-js";
-import { Alert, AppState, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, AppState, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import {
@@ -34,7 +34,8 @@ import {
 } from "./src/lib/onboarding";
 import { syncPushTokenIfAuthorized } from "./src/lib/notifications";
 import { registerPushDevice } from "./src/lib/pushRegistration";
-import { resumePlantPhotoCleanup } from "./src/lib/plants";
+import { resumeAllPlantPhotoCleanup } from "./src/lib/plants";
+import { onInitialPhotoDiscard } from "./src/lib/initialPlantPhoto";
 import { log } from "./src/lib/logger";
 import { colors } from "./src/lib/theme";
 import { BreathingMark } from "./src/components/BreathingMark";
@@ -192,22 +193,49 @@ export default function App() {
   // Never block navigation on Storage availability.
   useEffect(() => {
     if (!session || recoveringPassword) return;
+    const userId = session.user.id;
     let active = true;
     let running = false;
+    let rerunRequested = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const resume = async () => {
-      if (!active || running) return;
+      if (!active) return;
+      if (running) {
+        rerunRequested = true;
+        return;
+      }
+      clearTimeout(retry);
       running = true;
+      let pending = false;
       try {
-        await resumePlantPhotoCleanup(supabase, session.user.id);
+        pending = await resumeAllPlantPhotoCleanup(supabase, userId);
       } finally {
         running = false;
+        if (active && rerunRequested) {
+          rerunRequested = false;
+          void resume();
+        } else if (active && pending) {
+          retry = setTimeout(() => {
+            if (AppState.currentState === "active") void resume();
+          }, 30000);
+        }
       }
     };
+    const unsubscribeDiscard = onInitialPhotoDiscard((ownerId) => {
+      if (ownerId === userId) void resume();
+    });
     void resume();
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") void resume();
     });
-    return () => { active = false; subscription.remove(); };
+    if (Platform.OS === "web") window.addEventListener("online", resume);
+    return () => {
+      active = false;
+      clearTimeout(retry);
+      subscription.remove();
+      unsubscribeDiscard();
+      if (Platform.OS === "web") window.removeEventListener("online", resume);
+    };
   }, [session?.user.id, recoveringPassword]);
 
   // Native splash holds while fonts download.
