@@ -22,7 +22,8 @@ const plant = {
 };
 
 function setup({ files = new Map(), platform = "ios", account = "user-a",
-  homeWeather = weather, failWrite = false, failMove = false, failDelete = false } = {}) {
+  homeWeather = weather, failWrite = false, failMove = false, failDelete = false,
+  failPhotoHandoff = false } = {}) {
   const calls = [];
   let captureCount = 0;
   let reply;
@@ -39,6 +40,12 @@ function setup({ files = new Map(), platform = "ios", account = "user-a",
       if (name === "expo-crypto") return { randomUUID };
       if (name === "./events") return {
         captureWeather: async () => { captureCount++; return homeWeather; },
+      };
+      if (name === "./initialPlantPhoto") return {
+        clearInitialPhoto: async () => {
+          assert.ok(JSON.parse([...files.values()][0]).p_plant_id);
+          if (failPhotoHandoff) throw new Error("Cannot clear the photo selection yet");
+        },
       };
       if (name === "expo-file-system/legacy") return {
         documentDirectory: "file:///test/",
@@ -157,6 +164,16 @@ test("same-account double submission shares one request", async () => {
   assert.equal(first, second);
   await first;
   assert.equal(s.calls.length, 1);
+});
+
+test("photo selection is handed off only after persisting the pending creation", async () => {
+  const first = setup({ failPhotoHandoff: true });
+  await assert.rejects(first.savePlantCreation(first.db, "user-a", { ...plant, photo_url: photo }),
+    /photo selection/);
+  assert.equal(first.calls.length, 0);
+  const restarted = setup({ files: first.files });
+  await restarted.savePlantCreation(restarted.db, "user-a");
+  assert.equal(restarted.calls[0].payload.p_photo_path, photo);
 });
 
 test("account switching blocks submission and leaves the original action pending", async () => {

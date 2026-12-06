@@ -4,6 +4,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import { Platform } from "react-native";
 import type { Plant, WeatherData } from "../types";
 import { captureWeather } from "./events";
+import { clearInitialPhoto } from "./initialPlantPhoto";
 
 type NewPlant = Pick<Plant, "name" | "species" | "location" | "photo_url"
   | "watering_frequency_days" | "last_watered_at"> & { aiAnalysis: string | null };
@@ -92,6 +93,9 @@ async function savePlant(
   if (sessionError || session?.user.id !== userId) {
     throw new Error("Sign in to the same account to finish adding this plant.");
   }
+  // The pending plant now owns the remote reference. Clear the photo selection
+  // before submission so it can't appear on the next plant after a lost response.
+  await clearInitialPhoto(userId);
   // Use the checked session even if the global client switches accounts mid-request.
   const { data, error } = await supabase.rpc("create_plant_with_initial_event", pending)
     .single()
