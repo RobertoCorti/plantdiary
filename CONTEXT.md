@@ -1,11 +1,43 @@
 # PlantDiary — Context for AI Coding Agents
 
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
-## Last session: 2026-12-02
+## Last session: 2026-12-06
 
-### Issue #52 — recoverable plant deletion (hardening in progress; do not deploy yet)
-- The active objective is Issue #52. GitHub Issue #9 was checked and is already
-  closed; its authentication/account-deletion implementation merged in PR #59.
+### Issue #50 — recoverable plant creation (merged 2026-12-06)
+
+- PR #64 merged into `main` as `d3206a3` and closed Issue #50.
+- Migration `00016_atomic_plant_creation.sql` creates the plant and its optional
+  first photo event in one transaction. The app persists the original request
+  and plant UUID locally before submitting, then reuses both when recovering
+  after a restart. Name-only creation leaves unknown care fields empty.
+- Migration `00017_discard_initial_plant_photos.sql` registers first-photo paths
+  before upload and prevents late writes to discarded paths. The client
+  retains offline discards and reuses the photo cleanup queue from `00015`.
+  Existing plant and event references protect live photos. On iOS and Android,
+  the initial photo itself can be recovered from a local copy. In a browser,
+  retrying the upload requires the original form to remain open.
+- Roberto confirmed `00015` was present and applied `00016` and `00017`
+  manually in the hosted Supabase environment used for Android testing.
+  The SQL Editor checks confirmed both migrations' expected objects.
+- Verified on Android with hosted Supabase: one plant and one initial photo
+  event with matching photo references, an offline save recovered after
+  reopening the app, and offline photo discard removed the Storage object
+  and drained its cleanup queue.
+- Automated verification passed: TypeScript, 106 Node tests, six PostgreSQL 16
+  fixture suites, and Expo bundle exports for iOS and Android. SQL concurrency
+  checks covered identical creation requests and both upload/discard orders.
+  Real-device interruption during the upload itself and the iOS device pass
+  remain pending. Roberto deferred iOS device testing.
+- The beta target is mobile. The web bundle currently fails because
+  `react-native-web` is missing. Remaining P0 flows include photo check-in
+  recovery (#51) and atomic frequency proposal acceptance (#49).
+
+### Issue #52 — recoverable plant deletion (historical verification notes)
+- PR #61 merged the implementation as `16bcc65` and migration `00015` is
+  present in hosted Supabase. Roberto confirmed manual verification and asked
+  to close the follow-up Issue #62 on 2026-12-06.
+- Issue #9 was already closed when work on #52 began. PR #59 merged its
+  authentication and account-deletion implementation.
 - Branch: `issue/52-recoverable-plant-deletion`. Database migration and SQL tests
   are committed and pushed as `15ad451`; client recovery and tests are committed
   and pushed as `35b205f`; UI messages and their handoff are pushed as `87c2352`.
@@ -80,11 +112,9 @@
   missing/foreign references, name-only creation, and non-photo writes. Four
   additional temporary concurrent probes passed: plant/event references each
   winning or losing the race with a Storage-style object lock and DELETE.
-  Storage metadata/policies are local fixtures; hosted Storage behavior and its
-  lock sequence still require verification. The temporary container was removed.
-- Request timeouts and cleanup starvation are corrected locally; Roberto
-  approved the implementation and authorized this handoff update. Commit and
-  documentation-result approval remain pending.
+  The local checks used fixture Storage metadata and policies. The temporary
+  container was removed.
+- Request timeouts and cleanup starvation were corrected in `863d4d6`.
 - Deletion, session checks, queue reads, Storage removal, and acknowledgements
   each have a 10-second client wait limit. This does not cancel remote work;
   late results remain safe under the idempotent deletion/acknowledgement contract.
@@ -100,15 +130,10 @@
   Eleven new regressions cover session/deletion/read/Storage/acknowledgement
   timeouts with a virtual clock, late responses, timer cleanup, first-batch and
   per-row failures, retained shared photos, 1,101 queued items, and new work
-  arriving after the initial read. Services are mocked; device and hosted
-  verification remain pending. No schema change was needed for these two fixes.
-- All four locally reproduced hardening gaps now have corrections. Keep migration
-  00015 on hold until the current diff is reviewed and committed and release
-  verification is planned; no hosted verification is inferred from local tests.
-- Then apply migration 00015 manually in hosted Supabase before running
-  the new client; complete Android/iOS and hosted failure/recovery verification;
-  open and merge the PR after the required checks and review.
-  No production change was performed. Issue #52 remains open.
+  arriving after the initial read. These tests use mocked services. No schema
+  change was needed for these two fixes.
+- Those local checks used simulated Storage behavior. Hosted installation and
+  issue status are recorded at the start of this section.
 
 ### Issue #9 — account deletion (end-to-end test passed)
 - Roberto applied migration `00014_account_deletion_cascades.sql` and deployed
