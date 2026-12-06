@@ -3,6 +3,33 @@
 ## Current milestone: N4 — Plant Journal View (COMPLETE — narrative half shipped 2026-08-30)
 ## Last session: 2026-12-06
 
+### Issue #51 — recoverable photo check-ins
+
+- Branch: `codex/51-recoverable-photo-checkin`. The app keeps the original photo,
+  UUID, capture time, context, and available weather on the device. It reuses the
+  private upload helper from the first-photo flow and saves the analysis locally
+  before confirming the event. An interrupted attempt can resume from the profile.
+- Migration `00018_record_photo_check_in.sql` uses the event UUID to confirm
+  check-ins idempotently. Migration `00019_recoverable_plant_photo_uploads.sql`
+  extends reservations and the existing cleanup queue to check-in paths. An
+  offline discard is retried when connected. A photo referenced by a confirmed
+  event remains available.
+- The profile shows the analysis after confirmation and offers a timeline-only
+  retry if the refresh fails. New check-in content fades in over 160 ms and
+  respects the system Reduce Motion setting.
+- Roberto manually applied `00018` and `00019` in hosted Supabase. All six SQL
+  Editor checks for schema, permissions, triggers, and private Storage passed.
+  Roberto reported passing all three Android checks: online save, offline
+  resume after restart, and offline discard. He also reported that the follow-up
+  SQL Editor check passed for the new event, saved analysis, and Storage file.
+  The connector did not show the recent event, so the data check is recorded
+  as Roberto's SQL Editor result.
+- Automated verification passed: 117 Node tests, TypeScript, seven PostgreSQL
+  16 fixture suites, and Expo bundle exports for iOS and Android. Roberto limited
+  manual verification to Android for now. iOS device checks and manual checks
+  of the transition with Reduce Motion remain pending. The branch has not been
+  pushed or merged.
+
 ### Issue #50 — recoverable plant creation (merged 2026-12-06)
 
 - PR #64 merged into `main` as `d3206a3` and closed Issue #50.
